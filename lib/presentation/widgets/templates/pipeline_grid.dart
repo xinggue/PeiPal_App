@@ -28,6 +28,8 @@ class PipelineGrid extends StatefulWidget {
   static const nodeW = 150.0;
   static const nodeH = 56.0;
   static const portD = 40.0; // port diameter ~75% of node height
+  static const portHitSize = 56.0; // full interactive hit box for each port
+  static const portHitPad = portHitSize / 2;
 
   @override
   State<PipelineGrid> createState() => _PipelineGridState();
@@ -276,7 +278,7 @@ class _PipelineGridState extends State<PipelineGrid> {
                 // Standalone nodes
                 for(int i=0;i<widget.graph.nodes.length;i++)
                   if(!widget.graph.nodes[i].isGrouped)
-                    Positioned(left:_pos(widget.graph.nodes[i]).dx,top:_pos(widget.graph.nodes[i]).dy,
+                    Positioned(left:_pos(widget.graph.nodes[i]).dx-PipelineGrid.portHitPad,top:_pos(widget.graph.nodes[i]).dy,
                       child:_NodeCard(node:widget.graph.nodes[i],connecting:_connectingFromIdx==i,moving:_movingIdx==i,
                         selected:_selectMode&&_selectedIds.contains(widget.graph.nodes[i].id),
                         onTap:()=>_selectMode
@@ -290,7 +292,7 @@ class _PipelineGridState extends State<PipelineGrid> {
                       )),
                 // Folder cards for groups
                 for(final gid in _groupIds())
-                  Positioned(left:_folderPos(widget.graph.nodes.firstWhere((n)=>n.group==gid)).dx,
+                  Positioned(left:_folderPos(widget.graph.nodes.firstWhere((n)=>n.group==gid)).dx-PipelineGrid.portHitPad,
                     top:_folderPos(widget.graph.nodes.firstWhere((n)=>n.group==gid)).dy,
                     child:_FolderCard(
                       members:widget.graph.nodes.where((n)=>n.group==gid).toList(),
@@ -592,17 +594,24 @@ class _NodeCardState extends State<_NodeCard> {
     final mv=widget.moving;
     final sel=widget.selected;
     final grp=widget.node.isGrouped;
-    final portD=PipelineGrid.portD;
+    final portHit = PipelineGrid.portHitSize;
+    final portPad = PipelineGrid.portHitPad;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        // Node body — fixed height so ports center correctly
+        // Include port hit areas inside the card's layout box so the outer half
+        // of each port receives pointer events (Clip.none only affects painting).
         SizedBox(
-          width:PipelineGrid.nodeW,
-          height:PipelineGrid.nodeH,
-          child:Stack(clipBehavior:Clip.none,children:[
-            Positioned.fill(child:GestureDetector(
+          width: PipelineGrid.nodeW + portHit,
+          height: PipelineGrid.nodeH,
+          child: Stack(children: [
+            Positioned(
+              left: portPad,
+              right: portPad,
+              top: 0,
+              bottom: 0,
+              child: GestureDetector(
               behavior:HitTestBehavior.opaque,
               onTap:widget.onTap,
               onLongPress:widget.onLongPress,
@@ -616,33 +625,24 @@ class _NodeCardState extends State<_NodeCard> {
                 if(widget.node.slotKeys.isNotEmpty)
                   Text('${widget.node.slotKeys.length}字段',style:TextStyle(fontSize:9,color:Colors.grey[500])),
               ]))))),
-            // Selection checkbox — rendered last so it's on top
-            // Input port — centered vertically, larger hit area
-            Positioned(left:-(portD+14)/2,top:0,bottom:0,
-              child:Center(child:GestureDetector(
+            // Input port — full hit box inside layout bounds
+            Positioned(left:0,top:0,bottom:0,width:portHit,
+              child:GestureDetector(
                 behavior:HitTestBehavior.opaque,
                 onTap:widget.onIn,
-                child:Container(
-                  width:portD+14,height:portD+14,
-                  alignment:Alignment.center,
-                  child:_port(false),
-                ),
-              ))),
+                child:Center(child:_port(false)),
+              )),
             // Output port
-            Positioned(right:-(portD+14)/2,top:0,bottom:0,
-              child:Center(child:GestureDetector(
+            Positioned(right:0,top:0,bottom:0,width:portHit,
+              child:GestureDetector(
                 behavior:HitTestBehavior.opaque,
                 onTap:widget.onOut,
-                child:Container(
-                  width:portD+14,height:portD+14,
-                  alignment:Alignment.center,
-                  child:_port(co),
-                ),
-              ))),
+                child:Center(child:_port(co)),
+              )),
             if(sel)
-              Positioned(left:2,top:2,child:Icon(Icons.check_circle,size:14,color:Colors.green)),
+              Positioned(left:portPad+2,top:2,child:Icon(Icons.check_circle,size:14,color:Colors.green)),
             if(grp&&!sel)
-              Positioned(left:2,top:2,child:Icon(Icons.group,size:12,color:Colors.purple)),
+              Positioned(left:portPad+2,top:2,child:Icon(Icons.group,size:12,color:Colors.purple)),
           ]),
         ),
       ],
@@ -665,15 +665,21 @@ class _FolderCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final portD = PipelineGrid.portD;
+    final portHit = PipelineGrid.portHitSize;
+    final portPad = PipelineGrid.portHitPad;
     final w = PipelineGrid.nodeW;
     final h = PipelineGrid.nodeH * 2;
 
     return SizedBox(
-      width: w,
+      width: w + portHit,
       height: h,
-      child: Stack(clipBehavior: Clip.none, children: [
-        Positioned.fill(child: GestureDetector(
+      child: Stack(children: [
+        Positioned(
+          left: portPad,
+          right: portPad,
+          top: 0,
+          bottom: 0,
+          child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: onTap,
           child: Container(
@@ -726,26 +732,24 @@ class _FolderCard extends StatelessWidget {
             ),
           ),
         )),
-        // Input port — centered vertically
-        Positioned(left: -(portD + 14) / 2, top: 0, bottom: 0,
+        // Input port — centered vertically, full hit box inside layout bounds
+        Positioned(left: 0, top: 0, bottom: 0, width: portHit,
           child: Center(child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: onIn,
-            child: Container(
-              width: portD + 14, height: portD + 14,
-              alignment: Alignment.center,
-              child: _port(false),
+            child: SizedBox(
+              width: portHit, height: portHit,
+              child: Center(child: _port(false)),
             ),
           ))),
         // Output port
-        Positioned(right: -(portD + 14) / 2, top: 0, bottom: 0,
+        Positioned(right: 0, top: 0, bottom: 0, width: portHit,
           child: Center(child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: onOut,
-            child: Container(
-              width: portD + 14, height: portD + 14,
-              alignment: Alignment.center,
-              child: _port(connecting),
+            child: SizedBox(
+              width: portHit, height: portHit,
+              child: Center(child: _port(connecting)),
             ),
           ))),
       ]),
