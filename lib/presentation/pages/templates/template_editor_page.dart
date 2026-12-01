@@ -456,6 +456,8 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
   Widget _buildSlotCard(int index) {
     final slot = _slots[index];
     final hasCond = slot.condition != null;
+    final hasBrokenCond = hasCond &&
+        !_slots.any((s) => s.key != slot.key && s.key == slot.condition!.field);
     final isSelected = _selectedSlots.contains(index);
     final typeLabel = {
       SlotType.text: '文本',
@@ -509,7 +511,9 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
             ],
             if (hasCond) ...[
               const SizedBox(width: 4),
-              _badge('⚙ 条件', Colors.orange),
+              hasBrokenCond
+                  ? _badge('⚠ 条件失效', Colors.red)
+                  : _badge('⚙ 条件', Colors.orange),
             ],
           ],
         ),

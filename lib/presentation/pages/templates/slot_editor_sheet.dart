@@ -66,6 +66,13 @@ class _SlotEditorSheetState extends State<SlotEditorSheet> {
 
   bool get _isEditing => widget.initialSlot != null;
 
+  List<TemplateSlot> get _conditionCandidateSlots {
+    final seen = <String>{};
+    return widget.existingSlots
+        .where((s) => s.key != widget.initialSlot?.key && seen.add(s.key))
+        .toList();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -97,6 +104,14 @@ class _SlotEditorSheetState extends State<SlotEditorSheet> {
     if (name.isEmpty) {
       showAppToast(context, '字段名称不能为空');
       return;
+    }
+
+    if (_cond != null) {
+      final validKeys = _conditionCandidateSlots.map((s) => s.key).toSet();
+      if (_cond!.field.isEmpty || !validKeys.contains(_cond!.field)) {
+        showAppToast(context, '请选择有效的前置字段，或关闭显示条件');
+        return;
+      }
     }
 
     // 若原有 slot 存在 key 则复用原有 key；若是新增字段，直接以 name 作为 key
@@ -402,20 +417,31 @@ class _SlotEditorSheetState extends State<SlotEditorSheet> {
                 borderRadius: BorderRadius.circular(12),
                 side: BorderSide(color: Theme.of(context).dividerColor.withAlpha(40)),
               ),
-              child: ExpansionTile(
-                title: Text(
-                  '字段跳题与依赖条件 ${_cond != null ? "⚙ (已生效)" : ""}',
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: _cond != null ? Colors.blue : null,
-                  ),
-                ),
-                initiallyExpanded: _cond != null,
-                childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                children: [
-                  _buildConditionEditor(),
-                ],
+              child: Builder(
+                builder: (context) {
+                  final hasBrokenCond = _cond != null &&
+                      !_conditionCandidateSlots
+                          .any((s) => s.key == _cond!.field);
+                  return ExpansionTile(
+                    title: Text(
+                      hasBrokenCond
+                          ? '字段跳题与依赖条件 ⚠ (原字段已删除)'
+                          : '字段跳题与依赖条件 ${_cond != null ? "⚙ (已生效)" : ""}',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: hasBrokenCond
+                            ? Colors.red
+                            : (_cond != null ? Colors.blue : null),
+                      ),
+                    ),
+                    initiallyExpanded: _cond != null,
+                    childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                    children: [
+                      _buildConditionEditor(),
+                    ],
+                  );
+                },
               ),
             ),
             const SizedBox(height: 24),
@@ -458,6 +484,14 @@ class _SlotEditorSheetState extends State<SlotEditorSheet> {
   }
 
   Widget _buildConditionEditor() {
+    final candidates = _conditionCandidateSlots;
+    final hasValidField =
+        _cond != null && candidates.any((s) => s.key == _cond!.field);
+    final missingField =
+        _cond != null && _cond!.field.isNotEmpty && !hasValidField
+            ? _cond!.field
+            : null;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -469,7 +503,7 @@ class _SlotEditorSheetState extends State<SlotEditorSheet> {
             setState(() {
               _cond = v
                   ? Condition(
-                      field: widget.existingSlots.firstOrNull?.key ?? '',
+                      field: candidates.firstOrNull?.key ?? '',
                       operator: ConditionOperator.equals,
                     )
                   : null;
@@ -479,31 +513,39 @@ class _SlotEditorSheetState extends State<SlotEditorSheet> {
         if (_cond != null) ...[
           const SizedBox(height: 8),
           DropdownButtonFormField<String>(
-            initialValue: _cond!.field.isEmpty ? null : _cond!.field,
-            decoration: const InputDecoration(
+            initialValue: hasValidField ? _cond!.field : null,
+            isExpanded: true,
+            hint: Text(
+              candidates.isEmpty ? '暂无可选前置字段' : '请选择前置字段',
+            ),
+            decoration: InputDecoration(
               labelText: '控制前置字段',
-              border: OutlineInputBorder(),
+              errorText: missingField != null
+                  ? '原前置字段「$missingField」已删除，请重新选择或关闭条件'
+                  : null,
+              border: const OutlineInputBorder(),
               isDense: true,
             ),
-            items: widget.existingSlots
-                .where((s) => s.key != widget.initialSlot?.key)
+            items: candidates
                 .map((s) => DropdownMenuItem(
                       value: s.key,
                       child: Text(s.label.isNotEmpty ? s.label : s.key),
                     ))
                 .toList(),
-            onChanged: (v) {
-              if (v != null) {
-                setState(() {
-                  _cond = Condition(
-                    field: v,
-                    operator: _cond!.operator,
-                    value: _cond!.value,
-                    valueList: _cond!.valueList,
-                  );
-                });
-              }
-            },
+            onChanged: candidates.isEmpty
+                ? null
+                : (v) {
+                    if (v != null) {
+                      setState(() {
+                        _cond = Condition(
+                          field: v,
+                          operator: _cond!.operator,
+                          value: _cond!.value,
+                          valueList: _cond!.valueList,
+                        );
+                      });
+                    }
+                  },
           ),
           const SizedBox(height: 10),
           DropdownButtonFormField<ConditionOperator>(
