@@ -4,10 +4,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../data/services/task/task_center.dart';
 import '../../../domain/models/catalog_mention.dart';
 import '../../../domain/models/content_template.dart';
+import '../../../domain/models/llm_reasoning_effort.dart';
 import '../../../domain/models/message.dart';
 import '../../../domain/models/template.dart';
+import '../../../providers/llm_providers_provider.dart';
 import '../../../providers/providers.dart';
 import '../../../providers/quick_generation_presets_provider.dart';
+import '../../../providers/storefront_compliance_provider.dart';
 import '../../../providers/tutorial_provider.dart';
 import '../../pages/settings/quick_generation_settings_page.dart';
 import '../common/app_toast.dart';
@@ -20,6 +23,7 @@ class GenerationWizardResult {
   final bool allMaterials;
   final Set<String> selectedSlotKeys;
   final String extraInstructions;
+  final String? reasoningEffort;
 
   const GenerationWizardResult({
     required this.template,
@@ -27,6 +31,7 @@ class GenerationWizardResult {
     required this.allMaterials,
     required this.selectedSlotKeys,
     required this.extraInstructions,
+    this.reasoningEffort,
   });
 }
 
@@ -66,8 +71,28 @@ class _RecordGenerationWizardSheetState
   bool _useNoContentTemplate = false;
   bool _allMaterials = true;
   Set<String> _selectedSlotKeys = {};
+  String? _selectedReasoningEffort;
   String? _activeQuickPresetId;
   final TextEditingController _instructionsController = TextEditingController();
+
+  ({List<String> options, String defaultEffort}) _activeEffortCapabilities() {
+    if (ref.read(isChinaAiRestrictedProvider)) {
+      return (options: const <String>[], defaultEffort: '');
+    }
+    final llmState = ref.read(llmProvidersProvider);
+    final active = llmState.activeProvider;
+    final providerId = active?.id ?? '';
+    final model = active?.selectedModel ?? ref.read(llmConfigProvider).model;
+    final options = LlmReasoningEffort.options(providerId, model);
+    if (options.isEmpty) {
+      return (options: const <String>[], defaultEffort: '');
+    }
+    final fallback =
+        active?.reasoningEffort ?? ref.read(llmConfigProvider).reasoningEffort;
+    final resolvedDefault =
+        options.contains(fallback) ? fallback : options.first;
+    return (options: options, defaultEffort: resolvedDefault);
+  }
 
   @override
   void initState() {
@@ -87,6 +112,9 @@ class _RecordGenerationWizardSheetState
 
     final tmpls = await templateRepo.getAll();
     final msgs = await msgRepo.getAllChronological(widget.patientId);
+    if (!mounted) return;
+    final llmState = ref.read(llmProvidersProvider);
+    final effortCap = _activeEffortCapabilities();
 
     final activeTasks = ref.read(taskCenterProvider).activeTasks.where((t) {
       return t.patientId == widget.patientId &&
@@ -121,6 +149,8 @@ class _RecordGenerationWizardSheetState
           templates: tmpls,
           contentTemplatesByStructure: _contentTemplatesCache,
           hasPastRecords: hasPast,
+          supportedReasoningEfforts: effortCap.options,
+          defaultReasoningEffort: effortCap.defaultEffort,
         );
         if (resolved != null && mounted) {
           setState(() {
@@ -129,6 +159,8 @@ class _RecordGenerationWizardSheetState
             _useNoContentTemplate = resolved.contentTemplate == null;
             _allMaterials = resolved.allMaterials;
             _selectedSlotKeys = resolved.selectedSlotKeys;
+            _selectedReasoningEffort = resolved.reasoningEffort ??
+                (llmState.isLoading ? quick.reasoningEffort : null);
             _activeQuickPresetId = quick.id;
             _currentStep = 2;
             _isLoading = false;
@@ -141,6 +173,8 @@ class _RecordGenerationWizardSheetState
     if (mounted) {
       setState(() {
         _allMaterials = true;
+        _selectedReasoningEffort =
+            effortCap.options.isEmpty ? null : effortCap.defaultEffort;
         _isLoading = false;
       });
     }
@@ -202,10 +236,13 @@ class _RecordGenerationWizardSheetState
     }
 
     await _ensureContentTemplatesLoaded(targetTmpl.id);
+    final effortCap = _activeEffortCapabilities();
     final resolved = preset.resolve(
       templates: _templates,
       contentTemplatesByStructure: _contentTemplatesCache,
       hasPastRecords: _hasPastRecords,
+      supportedReasoningEfforts: effortCap.options,
+      defaultReasoningEffort: effortCap.defaultEffort,
     );
     if (resolved == null || !mounted) return;
 
@@ -215,6 +252,7 @@ class _RecordGenerationWizardSheetState
       _useNoContentTemplate = resolved.contentTemplate == null;
       _allMaterials = resolved.allMaterials;
       _selectedSlotKeys = resolved.selectedSlotKeys;
+      _selectedReasoningEffort = resolved.reasoningEffort;
       _activeQuickPresetId = preset.id;
       _currentStep = 2;
     });
@@ -259,6 +297,13 @@ class _RecordGenerationWizardSheetState
       return;
     }
 
+    final effortCap = _activeEffortCapabilities();
+    final finalEffort = effortCap.options.isEmpty
+        ? null
+        : (effortCap.options.contains(_selectedReasoningEffort)
+            ? _selectedReasoningEffort
+            : effortCap.defaultEffort);
+
     Navigator.pop(
       context,
       GenerationWizardResult(
@@ -267,6 +312,7 @@ class _RecordGenerationWizardSheetState
         allMaterials: _allMaterials,
         selectedSlotKeys: _selectedSlotKeys,
         extraInstructions: _instructionsController.text.trim(),
+        reasoningEffort: finalEffort,
       ),
     );
   }
@@ -1074,11 +1120,29 @@ class _RecordGenerationWizardSheetState
     );
   }
 
-  /// 第 3 步：素材范围 + 补充要求 + 生成总览
+  /// 第 3 步：素材范围 + 补充要求 + 推理强度（若支持）+ 生成总览
   Widget _buildStep3RequirementsAndOverview(ThemeData theme) {
     final scheme = theme.colorScheme;
     final tmpl = _selectedTemplate;
     if (tmpl == null) return const SizedBox.shrink();
+
+    final isRestricted = ref.watch(isChinaAiRestrictedProvider);
+    final llmState = ref.watch(llmProvidersProvider);
+    final activeProvider = llmState.activeProvider;
+    final effortOptions = isRestricted
+        ? const <String>[]
+        : LlmReasoningEffort.options(
+            activeProvider?.id ?? '',
+            activeProvider?.selectedModel ?? ref.watch(llmConfigProvider).model,
+          );
+    final defaultEffort = activeProvider != null &&
+            effortOptions.contains(activeProvider.reasoningEffort)
+        ? activeProvider.reasoningEffort
+        : (effortOptions.isNotEmpty ? effortOptions.first : '');
+    final currentEffort = _selectedReasoningEffort != null &&
+            effortOptions.contains(_selectedReasoningEffort)
+        ? _selectedReasoningEffort!
+        : defaultEffort;
 
     return ListView(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -1165,6 +1229,54 @@ class _RecordGenerationWizardSheetState
 
         const SizedBox(height: 12),
 
+        if (effortOptions.isNotEmpty) ...[
+          Row(
+            children: [
+              Text(
+                '推理强度',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                '默认：${LlmReasoningEffort.shortLabel(defaultEffort)}',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final opt in effortOptions)
+                ChoiceChip(
+                  label: Text(
+                    LlmReasoningEffort.shortLabel(opt),
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  selected: currentEffort == opt,
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  onSelected: (selected) {
+                    if (!selected) return;
+                    setState(() {
+                      _selectedReasoningEffort = opt;
+                      _activeQuickPresetId = null;
+                    });
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+        ],
+
         // 最下面：生成总览
         Card(
           elevation: 0,
@@ -1202,6 +1314,13 @@ class _RecordGenerationWizardSheetState
                   label: '素材范围',
                   value: _allMaterials ? '全部会话与材料' : '自上次生成后的新增内容',
                 ),
+                if (effortOptions.isNotEmpty) ...[
+                  const SizedBox(height: 5),
+                  _OverviewRow(
+                    label: '推理强度',
+                    value: LlmReasoningEffort.shortLabel(currentEffort),
+                  ),
+                ],
               ],
             ),
           ),

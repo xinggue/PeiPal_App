@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:peipal/data/repositories/content_template_repository.dart';
 import 'package:peipal/data/repositories/message_repository.dart';
 import 'package:peipal/data/repositories/template_repository.dart';
+import 'package:peipal/data/services/compliance/storefront_compliance.dart';
 import 'package:peipal/domain/models/content_template.dart';
+import 'package:peipal/domain/models/llm_provider.dart';
 import 'package:peipal/domain/models/message.dart';
 import 'package:peipal/domain/models/template.dart';
 import 'package:peipal/presentation/pages/settings/quick_generation_settings_page.dart';
@@ -12,6 +15,7 @@ import 'package:peipal/presentation/widgets/chat/quick_generation_bar.dart';
 import 'package:peipal/presentation/widgets/chat/record_generation_wizard_sheet.dart';
 import 'package:peipal/providers/providers.dart';
 import 'package:peipal/providers/quick_generation_presets_provider.dart';
+import 'package:peipal/providers/storefront_compliance_provider.dart';
 
 import 'tutorial_test.dart' show MockSettingsRepo;
 
@@ -620,6 +624,299 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('该模板暂未填写规范或范例'), findsOneWidget);
       expect(find.text('查看全文'), findsNothing);
+    },
+  );
+
+  test(
+    '不同推理强度配置在最近生成与置顶管理中各自独立记录、序列化并支持兼容性解析',
+    () async {
+      final repo = MockSettingsRepo();
+      final container = ProviderContainer(
+        overrides: [settingsRepositoryProvider.overrideWithValue(repo)],
+      );
+      addTearDown(container.dispose);
+
+      final notifier = container.read(quickGenerationPresetsProvider.notifier);
+      await notifier.ensureLoaded();
+
+      await notifier.recordUsage(
+        template: t1,
+        contentTemplate: ct1,
+        allMaterials: true,
+        selectedSlotKeys: const {'cc', 'hpi', 'dx'},
+        reasoningEffort: 'high',
+      );
+      await notifier.recordUsage(
+        template: t1,
+        contentTemplate: ct1,
+        allMaterials: true,
+        selectedSlotKeys: const {'cc', 'hpi', 'dx'},
+        reasoningEffort: 'max',
+      );
+      await notifier.recordUsage(
+        template: t1,
+        contentTemplate: ct1,
+        allMaterials: true,
+        selectedSlotKeys: const {'cc', 'hpi', 'dx'},
+        reasoningEffort: '',
+      );
+
+      final recents = container.read(quickGenerationPresetsProvider);
+      expect(recents, hasLength(3));
+      expect(
+        recents.map((p) => p.displayTitle(liveTemplate: t1, liveContentTemplate: ct1)),
+        containsAll([
+          '门诊病历 · 糖尿病 · 全3字段 · 推理高',
+          '门诊病历 · 糖尿病 · 全3字段 · 推理最高',
+          '门诊病历 · 糖尿病 · 全3字段 · 推理默认',
+        ]),
+      );
+
+      // Pin 其中带有 reasoningEffort = 'max' 的记录，置顶副本保留该推理强度；胶囊文案不显示推理强度
+      final maxPreset = recents.firstWhere((p) => p.reasoningEffort == 'max');
+      expect(
+        maxPreset.capsuleSubtitle(liveTemplate: t1, liveContentTemplate: ct1),
+        '糖尿病 · 全3字段',
+      );
+      expect(await notifier.pinFromRecent(maxPreset.id), isTrue);
+
+      final decoded = QuickGenerationPreset.decodeList(
+        repo.data[kRecentGenerationPresetsKey],
+      );
+      final pinnedCopy = decoded.firstWhere((p) => p.isPinned);
+      expect(pinnedCopy.reasoningEffort, 'max');
+      expect(
+        decoded.firstWhere((p) => !p.isPinned && p.reasoningEffort == '').reasoningEffort,
+        '',
+      );
+
+      // 解析时若当前模型支持则恢复 'max'，若模型不支持（如列表不含 'max'）则回落默认
+      final resolvedOk = pinnedCopy.resolve(
+        templates: [t1],
+        contentTemplatesByStructure: {'t1': [ct1]},
+        hasPastRecords: false,
+        supportedReasoningEfforts: const ['', 'low', 'high', 'max'],
+        defaultReasoningEffort: 'high',
+      );
+      expect(resolvedOk!.reasoningEffort, 'max');
+
+      final resolvedFallback = pinnedCopy.resolve(
+        templates: [t1],
+        contentTemplatesByStructure: {'t1': [ct1]},
+        hasPastRecords: false,
+        supportedReasoningEfforts: const ['', 'low', 'high'],
+        defaultReasoningEffort: 'high',
+      );
+      expect(resolvedFallback!.reasoningEffort, 'high');
+    },
+  );
+
+  testWidgets(
+    '向导第 3 步可选推理强度（中国大陆 iOS 隐藏），快捷复用到第 3 步还原推理强度并在设置页可添加带推理强度的置顶',
+    (tester) async {
+      tester.view.physicalSize = const Size(420, 880);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      FlutterSecureStorage.setMockInitialValues({});
+      final repo = MockSettingsRepo();
+      final preseeded = QuickGenerationPreset.create(
+        template: t2,
+        contentTemplate: null,
+        allMaterials: true,
+        selectAllSlots: true,
+        selectedSlotKeys: const ['adm', 'plan'],
+        reasoningEffort: 'low',
+        isPinned: true,
+      );
+      repo.data[kRecentGenerationPresetsKey] =
+          QuickGenerationPreset.encodeList([preseeded]);
+
+      final container = ProviderContainer(
+        overrides: [
+          secureStorageProvider.overrideWithValue(const FlutterSecureStorage()),
+          settingsRepositoryProvider.overrideWithValue(repo),
+          templateRepositoryProvider.overrideWithValue(_FakeTemplateRepo([t1, t2])),
+          contentTemplateRepositoryProvider.overrideWithValue(
+            _FakeContentTemplateRepo({'t1': [ct1]}),
+          ),
+          messageRepositoryProvider.overrideWithValue(_FakeMessageRepo(const [])),
+          templatesProvider.overrideWith((_) => Stream.value([t1, t2])),
+          contentTemplatesProvider('t1').overrideWith((_) => Stream.value([ct1])),
+          contentTemplatesProvider('t2').overrideWith((_) => Stream.value([])),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      // 1. 常规开启向导并一路选到第 3 步：DeepSeek 默认高，可改为最高
+      GenerationWizardResult? res1;
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) => Center(
+                  child: FilledButton(
+                    onPressed: () async {
+                      res1 = await showDialog<GenerationWizardResult>(
+                        context: ctx,
+                        builder: (_) =>
+                            const RecordGenerationWizardSheet(patientId: 'p1'),
+                      );
+                    },
+                    child: const Text('OPEN_NORMAL'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('OPEN_NORMAL'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('门诊病历').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('下一步'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('下一步'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('推理强度'), findsNWidgets(2)); // 标题与生成总览行各 1 个
+      expect(find.text('默认：高'), findsOneWidget);
+      await tester.tap(find.text('最高'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('开始生成 (3)'));
+      await tester.pumpAndSettle();
+
+      expect(res1, isNotNull);
+      expect(res1!.reasoningEffort, 'max');
+
+      // 验证内置 DeepSeek 预设本身仍保持默认，未被单次修改污染
+      expect(
+        LlmProviderPresets.builtIn.firstWhere((p) => p.id == 'deepseek').reasoningEffort,
+        'high',
+      );
+
+      // 2. 从快捷胶囊直达第 3 步，自动还原预设里的 reasoningEffort ('low')
+      GenerationWizardResult? res2;
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) => Center(
+                  child: FilledButton(
+                    onPressed: () async {
+                      res2 = await showDialog<GenerationWizardResult>(
+                        context: ctx,
+                        builder: (_) => RecordGenerationWizardSheet(
+                          patientId: 'p1',
+                          initialQuickPreset: preseeded,
+                        ),
+                      );
+                    },
+                    child: const Text('OPEN_QUICK'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('OPEN_QUICK'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('第 3 / 3 步'), findsOneWidget);
+      expect(find.text('推理强度'), findsNWidgets(2));
+      await tester.tap(find.text('开始生成 (2)'));
+      await tester.pumpAndSettle();
+      expect(res2!.reasoningEffort, 'low');
+
+      // 3. 中国大陆 iOS 受限模式：向导第 3 步隐藏推理强度选项且返回 null
+      final cnContainer = ProviderContainer(
+        overrides: [
+          secureStorageProvider.overrideWithValue(const FlutterSecureStorage()),
+          settingsRepositoryProvider.overrideWithValue(repo),
+          initialStorefrontComplianceProvider.overrideWithValue(
+            const StorefrontComplianceState.chinaRestricted(),
+          ),
+          templateRepositoryProvider.overrideWithValue(_FakeTemplateRepo([t1])),
+          contentTemplateRepositoryProvider
+              .overrideWithValue(_FakeContentTemplateRepo({'t1': [ct1]})),
+          messageRepositoryProvider.overrideWithValue(_FakeMessageRepo(const [])),
+          templatesProvider.overrideWith((_) => Stream.value([t1])),
+          contentTemplatesProvider('t1').overrideWith((_) => Stream.value([ct1])),
+        ],
+      );
+      addTearDown(cnContainer.dispose);
+
+      GenerationWizardResult? resCn;
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: cnContainer,
+          child: MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (ctx) => FilledButton(
+                  onPressed: () async {
+                    resCn = await showDialog<GenerationWizardResult>(
+                      context: ctx,
+                      builder: (_) =>
+                          const RecordGenerationWizardSheet(patientId: 'p1'),
+                    );
+                  },
+                  child: const Text('OPEN_CN'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('OPEN_CN'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('门诊病历'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('下一步'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('下一步'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('推理强度'), findsNothing);
+      await tester.tap(find.text('开始生成 (3)'));
+      await tester.pumpAndSettle();
+      expect(resCn!.reasoningEffort, isNull);
+
+      // 4. 设置页「添加置顶」可选择推理强度并写入置顶列表
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: QuickGenerationSettingsPage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('添加置顶'));
+      await tester.pumpAndSettle();
+      expect(find.text('保存并置顶'), findsOneWidget);
+      await tester.tap(find.text('高').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('最高').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('保存并置顶'));
+      await tester.pumpAndSettle();
+
+      final latestPresets = container.read(quickGenerationPresetsProvider);
+      expect(
+        latestPresets.any((p) => p.isPinned && p.reasoningEffort == 'max'),
+        isTrue,
+      );
+
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
     },
   );
 }

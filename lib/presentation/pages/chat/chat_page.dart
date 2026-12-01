@@ -287,6 +287,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
             contentTemplate: wizardResult.contentTemplate,
             allMaterials: wizardResult.allMaterials,
             selectedSlotKeys: wizardResult.selectedSlotKeys,
+            reasoningEffort: wizardResult.reasoningEffort,
           );
       if (!mounted) return null;
     }
@@ -331,6 +332,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       allMaterials: wizardResult.allMaterials,
       selectedSlotKeys: wizardResult.selectedSlotKeys,
       extraInstructions: wizardResult.extraInstructions,
+      reasoningEffortOverride: wizardResult.reasoningEffort,
     );
 
     return (

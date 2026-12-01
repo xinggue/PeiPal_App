@@ -136,6 +136,7 @@ class ApiService {
     required String userPrompt,
     bool jsonMode = true,
     Map<String, dynamic>? jsonSchema,
+    String? reasoningEffortOverride,
     CancelToken? cancelToken,
     void Function(String chunk, String accumulated)? onChunk,
   }) async {
@@ -160,10 +161,11 @@ class ApiService {
     for (final mode in candidateModes) {
       try {
         final dio = _llmDio();
+        final effectiveEffort =
+            reasoningEffortOverride ?? _llmConfig.reasoningEffort;
         final body = <String, dynamic>{
           'model': _llmConfig.model,
-          if (_llmConfig.reasoningEffort.isNotEmpty)
-            'reasoning_effort': _llmConfig.reasoningEffort,
+          if (effectiveEffort.isNotEmpty) 'reasoning_effort': effectiveEffort,
           'messages': [
             {'role': 'system', 'content': systemPrompt},
             {'role': 'user', 'content': userPrompt},

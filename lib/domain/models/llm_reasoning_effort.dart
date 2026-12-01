@@ -8,6 +8,28 @@ class LlmReasoningEffort {
     'max': '最高',
   };
 
+  /// 用于生成向导第 3 步选项与总览的紧凑标签。
+  static const shortLabels = {
+    '': '服务商默认',
+    'none': '关闭',
+    'low': '低',
+    'high': '高',
+    'max': '最高',
+  };
+
+  static String shortLabel(String value) =>
+      shortLabels[value] ?? (value.isEmpty ? '服务商默认' : value);
+
+  /// 用于快捷胶囊与历史标题的超短标签（如：推理高 / 推理最高 / 推理默认）。
+  static String presetBadgeLabel(String value) => switch (value) {
+        '' => '推理默认',
+        'none' => '推理关闭',
+        'low' => '推理低',
+        'high' => '推理高',
+        'max' => '推理最高',
+        _ => '推理$value',
+      };
+
   static List<String> options(String providerId, String model) {
     final name = model.trim().toLowerCase();
     if (providerId == 'deepseek' &&

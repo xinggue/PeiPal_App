@@ -397,6 +397,7 @@ class PipelineExecutor {
             systemPrompt: compiledPrompt.systemPrompt,
             userPrompt: userPromptToSend,
             jsonSchema: jsonSchema,
+            reasoningEffortOverride: plan.reasoningEffortOverride,
             cancelToken: cancelToken,
             onChunk: (chunk, acc) {
               onStreamChunk?.call(stageIndex, chunk, acc);

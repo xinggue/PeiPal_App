@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 
 import '../data/repositories/settings_repository.dart';
 import '../domain/models/content_template.dart';
+import '../domain/models/llm_reasoning_effort.dart';
 import '../domain/models/template.dart';
 import 'providers.dart';
 
@@ -22,6 +23,7 @@ class QuickGenerationPreset {
   final bool allMaterials;
   final bool selectAllSlots;
   final List<String> selectedSlotKeys;
+  final String? reasoningEffort;
   final String? customTitle;
   final bool isPinned;
   final DateTime lastUsedAt;
@@ -35,6 +37,7 @@ class QuickGenerationPreset {
     this.allMaterials = true,
     this.selectAllSlots = true,
     this.selectedSlotKeys = const [],
+    this.reasoningEffort,
     this.customTitle,
     this.isPinned = false,
     required this.lastUsedAt,
@@ -46,6 +49,7 @@ class QuickGenerationPreset {
     required bool allMaterials,
     required bool selectAllSlots,
     required List<String> selectedSlotKeys,
+    String? reasoningEffort,
     String? customTitle,
     bool isPinned = false,
     DateTime? lastUsedAt,
@@ -59,6 +63,7 @@ class QuickGenerationPreset {
       allMaterials: allMaterials,
       selectAllSlots: selectAllSlots,
       selectedSlotKeys: List<String>.from(selectedSlotKeys),
+      reasoningEffort: reasoningEffort,
       customTitle: customTitle?.trim().isEmpty == true ? null : customTitle?.trim(),
       isPinned: isPinned,
       lastUsedAt: lastUsedAt ?? DateTime.now(),
@@ -73,6 +78,8 @@ class QuickGenerationPreset {
     bool? allMaterials,
     bool? selectAllSlots,
     List<String>? selectedSlotKeys,
+    String? reasoningEffort,
+    bool clearReasoningEffort = false,
     String? customTitle,
     bool clearCustomTitle = false,
     bool? isPinned,
@@ -89,6 +96,8 @@ class QuickGenerationPreset {
       allMaterials: allMaterials ?? this.allMaterials,
       selectAllSlots: selectAllSlots ?? this.selectAllSlots,
       selectedSlotKeys: selectedSlotKeys ?? this.selectedSlotKeys,
+      reasoningEffort:
+          clearReasoningEffort ? null : (reasoningEffort ?? this.reasoningEffort),
       customTitle: clearCustomTitle ? null : (customTitle ?? this.customTitle),
       isPinned: isPinned ?? this.isPinned,
       lastUsedAt: lastUsedAt ?? this.lastUsedAt,
@@ -102,11 +111,13 @@ class QuickGenerationPreset {
     required bool allMaterials,
     required bool selectAllSlots,
     required List<String> sortedSlotKeys,
+    String? reasoningEffort,
   }) {
     if (this.templateId != templateId) return false;
     if ((this.contentTemplateId ?? '') != (contentTemplateId ?? '')) return false;
     if (this.allMaterials != allMaterials) return false;
     if (this.selectAllSlots != selectAllSlots) return false;
+    if (this.reasoningEffort != reasoningEffort) return false;
     if (!selectAllSlots) {
       if (selectedSlotKeys.length != sortedSlotKeys.length) return false;
       final a = List<String>.from(selectedSlotKeys)..sort();
@@ -124,6 +135,7 @@ class QuickGenerationPreset {
         allMaterials: other.allMaterials,
         selectAllSlots: other.selectAllSlots,
         sortedSlotKeys: other.selectedSlotKeys,
+        reasoningEffort: other.reasoningEffort,
       );
 
   /// 紧凑字段数标签（例如：`全6字段` 或 `3/6字段`），避免同模板不同字段看起来重复。
@@ -141,6 +153,12 @@ class QuickGenerationPreset {
     return '$count字段';
   }
 
+  String? reasoningEffortSummary() {
+    final eff = reasoningEffort;
+    if (eff == null) return null;
+    return LlmReasoningEffort.presetBadgeLabel(eff);
+  }
+
   String _resolvedContentTemplateName(ContentTemplate? liveContentTemplate) {
     if (contentTemplateId == null) return '无模板';
     final name = liveContentTemplate?.name ?? contentTemplateName;
@@ -156,7 +174,13 @@ class QuickGenerationPreset {
     final tName = liveTemplate?.name ?? templateName;
     final resolvedCtName = _resolvedContentTemplateName(liveContentTemplate);
     final fieldsPart = fieldCountSummary(liveTemplate: liveTemplate);
-    return '$tName · $resolvedCtName · $fieldsPart';
+    final effortPart = reasoningEffortSummary();
+    return [
+      tName,
+      resolvedCtName,
+      fieldsPart,
+      ?effortPart,
+    ].join(' · ');
   }
 
   /// 胶囊第一行主文案：有自定义别名时用别名，否则展示文书类型名。
@@ -166,7 +190,7 @@ class QuickGenerationPreset {
     return liveTemplate?.name ?? templateName;
   }
 
-  /// 胶囊第二行副文案：内容模板与生成字段数量。
+  /// 胶囊第二行副文案：内容模板与生成字段数量（不展示推理强度）。
   String capsuleSubtitle({
     Template? liveTemplate,
     ContentTemplate? liveContentTemplate,
@@ -175,10 +199,11 @@ class QuickGenerationPreset {
     final resolvedCtName = _resolvedContentTemplateName(liveContentTemplate);
     final fieldsPart = fieldCountSummary(liveTemplate: liveTemplate);
     final alias = customTitle?.trim();
-    if (alias != null && alias.isNotEmpty) {
-      return '$tName · $resolvedCtName · $fieldsPart';
-    }
-    return '$resolvedCtName · $fieldsPart';
+    return [
+      if (alias != null && alias.isNotEmpty) tName,
+      resolvedCtName,
+      fieldsPart,
+    ].join(' · ');
   }
 
   /// 将预设解析为当前库里真实存在的实体；若对应文书类型已被删则返回 null。
@@ -187,10 +212,13 @@ class QuickGenerationPreset {
     ContentTemplate? contentTemplate,
     bool allMaterials,
     Set<String> selectedSlotKeys,
+    String? reasoningEffort,
   })? resolve({
     required List<Template> templates,
     required Map<String, List<ContentTemplate>> contentTemplatesByStructure,
     required bool hasPastRecords,
+    List<String> supportedReasoningEfforts = const [],
+    String? defaultReasoningEffort,
   }) {
     final tmpl = templates.where((t) => t.id == templateId).firstOrNull;
     if (tmpl == null) return null;
@@ -210,11 +238,24 @@ class QuickGenerationPreset {
     }
 
     final resolvedAllMaterials = allMaterials || !hasPastRecords;
+    String? resolvedEffort;
+    if (supportedReasoningEfforts.isNotEmpty) {
+      if (reasoningEffort != null &&
+          supportedReasoningEfforts.contains(reasoningEffort)) {
+        resolvedEffort = reasoningEffort;
+      } else if (defaultReasoningEffort != null &&
+          supportedReasoningEfforts.contains(defaultReasoningEffort)) {
+        resolvedEffort = defaultReasoningEffort;
+      } else {
+        resolvedEffort = supportedReasoningEfforts.first;
+      }
+    }
     return (
       template: tmpl,
       contentTemplate: ct,
       allMaterials: resolvedAllMaterials,
       selectedSlotKeys: resolvedKeys,
+      reasoningEffort: resolvedEffort,
     );
   }
 
@@ -227,6 +268,7 @@ class QuickGenerationPreset {
         'allMaterials': allMaterials,
         'selectAllSlots': selectAllSlots,
         'selectedSlotKeys': selectedSlotKeys,
+        if (reasoningEffort != null) 'reasoningEffort': reasoningEffort,
         if (customTitle != null) 'customTitle': customTitle,
         'isPinned': isPinned,
         'lastUsedAt': lastUsedAt.toIso8601String(),
@@ -247,6 +289,9 @@ class QuickGenerationPreset {
       allMaterials: json['allMaterials'] as bool? ?? true,
       selectAllSlots: json['selectAllSlots'] as bool? ?? true,
       selectedSlotKeys: keys,
+      reasoningEffort: json.containsKey('reasoningEffort')
+          ? json['reasoningEffort']?.toString()
+          : null,
       customTitle: json['customTitle']?.toString(),
       isPinned: json['isPinned'] as bool? ?? false,
       lastUsedAt: rawDate != null ? (DateTime.tryParse(rawDate) ?? DateTime.now()) : DateTime.now(),
@@ -355,6 +400,7 @@ class QuickGenerationPresetsNotifier extends StateNotifier<List<QuickGenerationP
     required ContentTemplate? contentTemplate,
     required bool allMaterials,
     required Set<String> selectedSlotKeys,
+    String? reasoningEffort,
   }) async {
     await _loadFuture;
     final templateAllKeys = template.sortedSlots.map((s) => s.key).toList();
@@ -372,6 +418,7 @@ class QuickGenerationPresetsNotifier extends StateNotifier<List<QuickGenerationP
           allMaterials: allMaterials,
           selectAllSlots: selectAllSlots,
           sortedSlotKeys: normalizedKeys,
+          reasoningEffort: reasoningEffort,
         ));
 
     if (idx >= 0) {
@@ -380,6 +427,8 @@ class QuickGenerationPresetsNotifier extends StateNotifier<List<QuickGenerationP
         contentTemplateId: contentTemplate?.id,
         clearContentTemplate: contentTemplate == null,
         contentTemplateName: contentTemplate?.name,
+        reasoningEffort: reasoningEffort,
+        clearReasoningEffort: reasoningEffort == null,
         lastUsedAt: now,
       );
       await _save([...pinned, ...recent]);
@@ -392,6 +441,7 @@ class QuickGenerationPresetsNotifier extends StateNotifier<List<QuickGenerationP
       allMaterials: allMaterials,
       selectAllSlots: selectAllSlots,
       selectedSlotKeys: normalizedKeys,
+      reasoningEffort: reasoningEffort,
       lastUsedAt: now,
     );
     await _save([...pinned, created, ...recent]);
@@ -418,6 +468,7 @@ class QuickGenerationPresetsNotifier extends StateNotifier<List<QuickGenerationP
       allMaterials: source.allMaterials,
       selectAllSlots: source.selectAllSlots,
       selectedSlotKeys: List<String>.from(source.selectedSlotKeys),
+      reasoningEffort: source.reasoningEffort,
       customTitle: source.customTitle,
       isPinned: true,
       lastUsedAt: DateTime.now(),
@@ -431,6 +482,7 @@ class QuickGenerationPresetsNotifier extends StateNotifier<List<QuickGenerationP
     required Template template,
     required ContentTemplate? contentTemplate,
     required bool allMaterials,
+    String? reasoningEffort,
     String? customTitle,
   }) async {
     await _loadFuture;
@@ -447,6 +499,7 @@ class QuickGenerationPresetsNotifier extends StateNotifier<List<QuickGenerationP
           allMaterials: allMaterials,
           selectAllSlots: true,
           sortedSlotKeys: allKeys,
+          reasoningEffort: reasoningEffort,
         ));
 
     if (idx >= 0) {
@@ -465,6 +518,7 @@ class QuickGenerationPresetsNotifier extends StateNotifier<List<QuickGenerationP
       allMaterials: allMaterials,
       selectAllSlots: true,
       selectedSlotKeys: allKeys,
+      reasoningEffort: reasoningEffort,
       customTitle: alias,
       isPinned: true,
     );

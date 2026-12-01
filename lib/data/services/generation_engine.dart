@@ -69,6 +69,7 @@ class GenerationEngine {
     bool allMaterials = true,
     Set<String>? selectedSlotKeys,
     String? extraInstructions,
+    String? reasoningEffortOverride,
     DateTime? now,
   }) {
     // 强制按时间正序排序
@@ -129,6 +130,7 @@ class GenerationEngine {
       allMaterials: allMaterials,
       selectedSlotKeys: selectedSlotKeys,
       extraInstructions: extraInstructions,
+      reasoningEffortOverride: reasoningEffortOverride,
       now: now,
     );
   }

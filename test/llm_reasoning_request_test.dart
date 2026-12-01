@@ -4,6 +4,10 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:peipal/data/services/api/api_config.dart';
 import 'package:peipal/data/services/api/api_service.dart';
+import 'package:peipal/data/services/generation/pipeline_executor.dart';
+import 'package:peipal/domain/generation/generation_plan.dart';
+import 'package:peipal/domain/models/patient.dart';
+import 'package:peipal/domain/models/template.dart';
 
 void main() {
   test(
@@ -122,5 +126,77 @@ void main() {
     expect(result, '{"主诉":"胸闷气短三天"}');
     expect(result, isNot(contains('\uFFFD')));
     expect(chunks.join(), '{"主诉":"胸闷气短三天"}');
+  });
+
+  test('PipelineExecutor passes per-run reasoningEffortOverride without mutating global config',
+      () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final bodies = <Map<String, dynamic>>[];
+
+    server.listen((request) async {
+      final body =
+          jsonDecode(await utf8.decoder.bind(request).join()) as Map<String, dynamic>;
+      bodies.add(body);
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(jsonEncode({
+        'choices': [
+          {
+            'message': {'content': '{"cc":"头晕2天"}'},
+          },
+        ],
+      }));
+      await request.response.close();
+    });
+
+    final service = ApiService()
+      ..updateLlmConfig(LlmConfig(
+        baseUrl: 'http://${server.address.address}:${server.port}',
+        model: 'deepseek-flash',
+        reasoningEffort: 'high',
+      ));
+    final executor = PipelineExecutor(service);
+    final patient = Patient(id: 'p1', name: '李四');
+    final tmpl = Template(
+      id: 't1',
+      name: '门诊',
+      slots: const [TemplateSlot(key: 'cc', label: '主诉', type: SlotType.text)],
+    );
+
+    // 1. 单次覆盖为 low
+    await executor.execute(
+      plan: GenerationPlan(
+        template: tmpl,
+        patient: patient,
+        rawChatStream: const [],
+        historicalRecords: const [],
+        reasoningEffortOverride: 'low',
+      ),
+    );
+    expect(bodies.last['reasoning_effort'], 'low');
+    expect(service.llmConfig.reasoningEffort, 'high');
+
+    // 2. 单次覆盖为空字符串（服务商默认）
+    await executor.execute(
+      plan: GenerationPlan(
+        template: tmpl,
+        patient: patient,
+        rawChatStream: const [],
+        historicalRecords: const [],
+        reasoningEffortOverride: '',
+      ),
+    );
+    expect(bodies.last.containsKey('reasoning_effort'), isFalse);
+
+    // 3. 未指定覆盖（null）时回退全局设置
+    await executor.execute(
+      plan: GenerationPlan(
+        template: tmpl,
+        patient: patient,
+        rawChatStream: const [],
+        historicalRecords: const [],
+      ),
+    );
+    expect(bodies.last['reasoning_effort'], 'high');
   });
 }

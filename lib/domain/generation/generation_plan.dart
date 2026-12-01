@@ -30,6 +30,9 @@ class GenerationPlan {
   /// 用户在生成前最后填写的额外指示/特殊要求/补充病史信息（如："突出患者青霉素过敏"、"着重补充腹部触诊"）
   final String? extraInstructions;
 
+  /// 本次生成显式指定的推理强度覆盖值（null 表示沿用当前模型设置，空字符串表示显式走服务商默认）。
+  final String? reasoningEffortOverride;
+
   /// 是否显式定制了字段选择（即非全量全选）
   bool get isCustomSlotSelection =>
       selectedSlotKeys != null &&
@@ -50,6 +53,7 @@ class GenerationPlan {
     this.allMaterials = true,
     this.selectedSlotKeys,
     this.extraInstructions,
+    this.reasoningEffortOverride,
     this.now,
   });
 }

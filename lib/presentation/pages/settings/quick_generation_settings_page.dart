@@ -2,9 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../domain/models/content_template.dart';
+import '../../../domain/models/llm_reasoning_effort.dart';
 import '../../../domain/models/template.dart';
+import '../../../providers/llm_providers_provider.dart';
 import '../../../providers/providers.dart';
 import '../../../providers/quick_generation_presets_provider.dart';
+import '../../../providers/storefront_compliance_provider.dart';
 import '../../widgets/common/app_toast.dart';
 
 /// 文书快捷生成管理页面 (/settings/quick-generation)
@@ -182,11 +185,39 @@ class QuickGenerationSettingsPage extends ConsumerWidget {
     ContentTemplate? selectedCt;
     var allMaterials = true;
     final aliasCtrl = TextEditingController();
+    String? selectedEffort;
+    var didInitEffort = false;
 
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialog) {
+          final isRestricted = ref.watch(isChinaAiRestrictedProvider);
+          final activeProvider = ref.watch(llmProvidersProvider).activeProvider;
+          final effortOptions = isRestricted
+              ? const <String>[]
+              : LlmReasoningEffort.options(
+                  activeProvider?.id ?? '',
+                  activeProvider?.selectedModel ?? '',
+                );
+          if (!didInitEffort) {
+            didInitEffort = true;
+            selectedEffort = effortOptions.isEmpty
+                ? null
+                : (activeProvider != null &&
+                        effortOptions.contains(activeProvider.reasoningEffort)
+                    ? activeProvider.reasoningEffort
+                    : effortOptions.first);
+          } else if (effortOptions.isEmpty) {
+            selectedEffort = null;
+          } else if (selectedEffort == null ||
+              !effortOptions.contains(selectedEffort)) {
+            selectedEffort = activeProvider != null &&
+                    effortOptions.contains(activeProvider.reasoningEffort)
+                ? activeProvider.reasoningEffort
+                : effortOptions.first;
+          }
+
           final ctsAsync =
               ref.watch(contentTemplatesProvider(selectedTemplate.id));
           final cts = ctsAsync.valueOrNull ?? const <ContentTemplate>[];
@@ -260,6 +291,28 @@ class QuickGenerationSettingsPage extends ConsumerWidget {
                     onSelectionChanged: (s) =>
                         setDialog(() => allMaterials = s.first),
                   ),
+                  if (effortOptions.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      initialValue: selectedEffort,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: '推理强度',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      items: [
+                        for (final opt in effortOptions)
+                          DropdownMenuItem(
+                            value: opt,
+                            child: Text(LlmReasoningEffort.shortLabel(opt)),
+                          ),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setDialog(() => selectedEffort = v);
+                      },
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   TextField(
                     controller: aliasCtrl,
@@ -295,6 +348,7 @@ class QuickGenerationSettingsPage extends ConsumerWidget {
           template: selectedTemplate,
           contentTemplate: selectedCt,
           allMaterials: allMaterials,
+          reasoningEffort: selectedEffort,
           customTitle: alias,
         );
     if (context.mounted) {
@@ -457,8 +511,7 @@ class _PinnedRow extends ConsumerWidget {
       liveContentTemplate: liveCt,
     );
     final isStale = liveTemplate == null;
-    final scopeLabel = preset.allMaterials ? '全部材料' : '仅新增内容';
-    final fieldsLabel = preset.fieldCountSummary(liveTemplate: liveTemplate);
+    final subtitleText = _buildPresetSubtitle(preset, liveTemplate);
 
     return InkWell(
       onTap: isStale ? null : onTap,
@@ -480,7 +533,7 @@ class _PinnedRow extends ConsumerWidget {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    isStale ? '原文书类型已删除' : '$fieldsLabel · $scopeLabel',
+                    subtitleText,
                     style: TextStyle(
                       fontSize: 12,
                       color: isStale ? scheme.error : scheme.onSurfaceVariant,
@@ -536,8 +589,7 @@ class _RecentRow extends ConsumerWidget {
       liveContentTemplate: liveCt,
     );
     final isStale = liveTemplate == null;
-    final scopeLabel = preset.allMaterials ? '全部材料' : '仅新增内容';
-    final fieldsLabel = preset.fieldCountSummary(liveTemplate: liveTemplate);
+    final subtitleText = _buildPresetSubtitle(preset, liveTemplate);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
@@ -557,7 +609,7 @@ class _RecentRow extends ConsumerWidget {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  isStale ? '原文书类型已删除' : '$fieldsLabel · $scopeLabel',
+                  subtitleText,
                   style: TextStyle(
                     fontSize: 12,
                     color: isStale ? scheme.error : scheme.onSurfaceVariant,
@@ -592,4 +644,20 @@ ContentTemplate? _watchLiveContentTemplate(
           .valueOrNull ??
       const <ContentTemplate>[];
   return cts.where((c) => c.id == preset.contentTemplateId).firstOrNull;
+}
+
+String _buildPresetSubtitle(
+  QuickGenerationPreset preset,
+  Template? liveTemplate,
+) {
+  if (liveTemplate == null) return '原文书类型已删除';
+  final scopeLabel = preset.allMaterials ? '全部材料' : '仅新增内容';
+  final fieldsLabel = preset.fieldCountSummary(liveTemplate: liveTemplate);
+  final hasCustomTitle = preset.customTitle?.trim().isNotEmpty == true;
+  final effortPart = hasCustomTitle ? preset.reasoningEffortSummary() : null;
+  return [
+    fieldsLabel,
+    scopeLabel,
+    ?effortPart,
+  ].join(' · ');
 }

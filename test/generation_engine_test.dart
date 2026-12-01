@@ -37,6 +37,7 @@ class _MockApiService extends Fake implements ApiService {
     required String userPrompt,
     bool jsonMode = true,
     Map<String, dynamic>? jsonSchema,
+    String? reasoningEffortOverride,
     CancelToken? cancelToken,
     void Function(String chunk, String accumulated)? onChunk,
   }) async {
