@@ -15,7 +15,7 @@ import '../../../providers/storefront_compliance_provider.dart';
 import '../../widgets/common/catalog_mention_picker_overlay.dart';
 import '../../widgets/common/inline_diff_box.dart';
 import '../../widgets/common/mention_text_editing_controller.dart';
-import '../../widgets/engine_c/engine_c_sheets.dart';
+import 'template_actions_sheet.dart';
 
 enum _SlotFilterMode { all, unfilled, changes }
 
@@ -445,7 +445,7 @@ class _ContentTemplateEditorPageState
     final newName = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('另存为新内容模板'),
+        title: const Text('另存副本'),
         content: TextField(
           controller: nameCtrl,
           autofocus: true,
@@ -471,7 +471,7 @@ class _ContentTemplateEditorPageState
         ],
       ),
     );
-    nameCtrl.dispose();
+    WidgetsBinding.instance.addPostFrameCallback((_) => nameCtrl.dispose());
 
     if (newName == null || newName.isEmpty || !mounted) return;
 
@@ -749,34 +749,9 @@ class _ContentTemplateEditorPageState
       appBar: AppBar(
         title: Text(titleText),
         actions: [
-          if (!widget.isReadOnly &&
-              _isEditing &&
-              _structure != null &&
-              _existing != null)
-            IconButton(
-              tooltip: '发布到在线模板广场',
-              icon: const Icon(Icons.cloud_upload_outlined),
-              onPressed: () {
-                EngineCExportSheet.showForTemplate(
-                  context,
-                  _structure!,
-                  focusContentTemplate: _existing,
-                  publishKind: 'content',
-                );
-              },
-            ),
-          if (!widget.isReadOnly && _isEditing)
-            TextButton(
-              style: TextButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-              ),
-              onPressed: _isSaving ? null : _saveAsCopy,
-              child: const Text('另存为'),
-            ),
           if (!widget.isReadOnly)
             Padding(
-              padding: const EdgeInsets.only(right: 6),
+              padding: EdgeInsets.only(right: _isEditing ? 2 : 8),
               child: FilledButton.tonal(
                 style: FilledButton.styleFrom(
                   visualDensity: VisualDensity.compact,
@@ -793,6 +768,26 @@ class _ContentTemplateEditorPageState
                         style: TextStyle(fontWeight: FontWeight.w600),
                       ),
               ),
+            ),
+          if (!widget.isReadOnly &&
+              _isEditing &&
+              _structure != null &&
+              _existing != null)
+            IconButton(
+              tooltip: '更多操作',
+              icon: const Icon(Icons.more_vert),
+              onPressed: _isSaving
+                  ? null
+                  : () => showContentTemplateActionsSheet(
+                        context,
+                        ref,
+                        structureTemplate: _structure!,
+                        contentTemplate: _existing!,
+                        onDuplicate: _saveAsCopy,
+                        onDeleted: () {
+                          if (mounted && context.canPop()) context.pop();
+                        },
+                      ),
             ),
         ],
       ),
@@ -818,33 +813,39 @@ class _ContentTemplateEditorPageState
                 // Structure Info bar
                 Row(
                   children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: cs.primaryContainer.withValues(alpha: 0.5),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.schema_outlined,
-                            size: 14,
-                            color: cs.primary,
-                          ),
-                          const SizedBox(width: 5),
-                          Text(
-                            st.name,
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
+                    InkWell(
+                      onTap: widget.isReadOnly
+                          ? null
+                          : () => context.push('/templates/${st.id}/edit'),
+                      borderRadius: BorderRadius.circular(6),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: cs.primaryContainer.withValues(alpha: 0.5),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.schema_outlined,
+                              size: 14,
                               color: cs.primary,
                             ),
-                          ),
-                        ],
+                            const SizedBox(width: 5),
+                            Text(
+                              st.name,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: cs.primary,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                     const Spacer(),

@@ -2,21 +2,57 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:peipal/data/repositories/content_template_repository.dart';
 import 'package:peipal/data/repositories/template_repository.dart';
 import 'package:peipal/domain/models/content_template.dart';
 import 'package:peipal/domain/models/template.dart';
+import 'package:peipal/presentation/pages/templates/content_template_editor_page.dart';
 import 'package:peipal/presentation/pages/templates/content_template_list_page.dart';
 import 'package:peipal/presentation/pages/templates/docs_hub_page.dart';
+import 'package:peipal/presentation/pages/templates/template_editor_page.dart';
+import 'package:peipal/presentation/pages/templates/template_list_page.dart';
 import 'package:peipal/providers/providers.dart';
 
 import 'tutorial_test.dart' show MockSettingsRepo;
 
 class _FakeTemplateRepo extends TemplateRepository {
   final List<Template> inserted = [];
+  final List<String> deletedIds = [];
+  final Map<String, Template> byId = {};
+
+  @override
+  Future<Template?> getById(String id) async => byId[id];
 
   @override
   Future<void> insert(Template template) async {
     inserted.add(template);
+    byId[template.id] = template;
+  }
+
+  @override
+  Future<void> delete(String id) async {
+    deletedIds.add(id);
+    byId.remove(id);
+  }
+}
+
+class _FakeContentTemplateRepo extends ContentTemplateRepository {
+  final Map<String, List<ContentTemplate>> byStructure = {};
+  final Map<String, ContentTemplate> byId = {};
+  final List<String> deletedIds = [];
+
+  @override
+  Future<List<ContentTemplate>> getByStructure(String structureTemplateId) async {
+    return byStructure[structureTemplateId] ?? const [];
+  }
+
+  @override
+  Future<ContentTemplate?> getById(String id) async => byId[id];
+
+  @override
+  Future<void> delete(String id) async {
+    deletedIds.add(id);
+    byId.remove(id);
   }
 }
 
@@ -105,10 +141,14 @@ void main() {
       );
 
       final fakeRepo = _FakeTemplateRepo();
+      final fakeCtRepo = _FakeContentTemplateRepo()
+        ..byStructure['t1'] = [ct1]
+        ..byStructure['t2'] = [];
       final container = ProviderContainer(
         overrides: [
           settingsRepositoryProvider.overrideWithValue(MockSettingsRepo()),
           templateRepositoryProvider.overrideWithValue(fakeRepo),
+          contentTemplateRepositoryProvider.overrideWithValue(fakeCtRepo),
           templatesProvider.overrideWith((_) => Stream.value([t1, t2])),
           contentTemplatesProvider('t1').overrideWith((_) => Stream.value([ct1])),
           contentTemplatesProvider('t2').overrideWith((_) => Stream.value([])),
@@ -125,7 +165,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 1. 顶部操作为「新建文书」，上下半区「文书一览」与「文书管理」分区标题清晰，顺序正确
+      // 1. 顶部操作为「新建文书 + ⋮」（无裸下载图标），上下半区「文书一览」与「文书管理」分区标题清晰，顺序正确
+      expect(find.byIcon(Icons.download), findsNothing);
       expect(find.text('新建文书'), findsOneWidget);
       expect(find.text('新建'), findsNothing);
       expect(find.text('文书一览'), findsOneWidget);
@@ -146,15 +187,32 @@ void main() {
       expect(find.text('1/2'), findsNothing);
       expect(find.text('新建内容模板'), findsOneWidget);
 
-      // 3. 每张文书类型只有 1 个三点菜单按钮（没有加号/箭头双按钮），且与内容模板右箭头、文书管理右箭头水平居中对齐
-      expect(find.byIcon(Icons.more_vert), findsNWidgets(2));
+      // 3. AppBar 右上角 1 个 ⋮ + 2 张文书类型卡片 + 1 条内容模板子行均有三点菜单按钮，卡片/子行 ⋮ 与文书管理右箭头水平居中对齐
+      expect(find.byIcon(Icons.more_vert), findsNWidgets(4));
       expect(find.byIcon(Icons.add_circle_outline), findsNothing);
-      final moreCenterX = tester.getCenter(find.byIcon(Icons.more_vert).first).dx;
-      final chevrons = find.byIcon(Icons.chevron_right_rounded);
-      final subChevronX = tester.getCenter(chevrons.at(0)).dx;
-      final portalChevronX = tester.getCenter(chevrons.at(1)).dx;
-      expect(subChevronX, moreCenterX);
+      final appBarMore = find.descendant(
+        of: find.byType(AppBar),
+        matching: find.byIcon(Icons.more_vert),
+      );
+      final bodyMores = find.descendant(
+        of: find.byType(ListView),
+        matching: find.byIcon(Icons.more_vert),
+      );
+      expect(appBarMore, findsOneWidget);
+      expect(bodyMores, findsNWidgets(3));
+      final moreCenterX = tester.getCenter(bodyMores.first).dx;
+      final subMoreCenterX = tester.getCenter(bodyMores.at(1)).dx;
+      final portalChevronX =
+          tester.getCenter(find.byIcon(Icons.chevron_right_rounded).first).dx;
+      expect(subMoreCenterX, moreCenterX);
       expect(portalChevronX, moreCenterX);
+
+      // 3b. 顶栏 ⋮ 菜单包含导入模板与快捷跳转
+      await tester.tap(appBarMore);
+      await tester.pumpAndSettle();
+      expect(find.text('导入模板'), findsOneWidget);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
 
       // 4. 一键全部折叠 / 全部展开
       expect(find.text('全部折叠'), findsOneWidget);
@@ -168,22 +226,36 @@ void main() {
       expect(find.text('内容模板：糖尿病'), findsOneWidget);
       expect(find.text('全部折叠'), findsOneWidget);
 
-      // 5. 三点菜单复用底部菜单并执行「另存副本」
-      await tester.tap(find.byIcon(Icons.more_vert).first);
+      // 5. 三点菜单复用统一底部菜单并执行「另存副本」
+      await tester.tap(bodyMores.first);
       await tester.pumpAndSettle();
       expect(find.text('另存副本'), findsOneWidget);
-      expect(find.text('新建内容模板（基于该结构）'), findsOneWidget);
+      expect(find.text('分享模板'), findsOneWidget);
+      expect(find.byIcon(Icons.share_outlined), findsOneWidget);
+      expect(find.text('发布到广场'), findsOneWidget);
       expect(find.text('删除文书类型'), findsOneWidget);
 
       await tester.tap(find.text('另存副本'));
       await tester.pumpAndSettle();
-      expect(find.text('另存为新文书类型'), findsOneWidget);
+      expect(find.text('另存副本'), findsOneWidget);
       await tester.tap(find.text('另存'));
       await tester.pumpAndSettle();
       expect(fakeRepo.inserted.length, 1);
       expect(fakeRepo.inserted.single.id, isNot(t1.id));
       expect(fakeRepo.inserted.single.name, '门诊病历（副本）');
       expect(fakeRepo.inserted.single.slots.length, 2);
+
+      // 5b. 在小屏上删除文书类型不被裁切且可正常完成删除
+      await tester.tap(bodyMores.first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('删除文书类型'));
+      await tester.pumpAndSettle();
+      expect(find.text('确认删除'), findsOneWidget);
+      expect(find.textContaining('1 份内容模板'), findsOneWidget);
+      await tester.tap(find.text('删除'));
+      await tester.pumpAndSettle();
+      expect(fakeRepo.deletedIds, ['t1']);
+      await tester.pump(const Duration(seconds: 3));
 
       // 6. 去掉废话副标题，保留全部 6 个入口
       expect(find.text('字段定义、解析流程与打字方案'), findsNothing);
@@ -246,6 +318,144 @@ void main() {
 
       expect(find.text('糖尿病'), findsOneWidget);
       expect(find.textContaining('已填入范例'), findsNothing);
+      expect(find.text('新建'), findsOneWidget);
+      expect(find.byIcon(Icons.download), findsNothing);
+      expect(find.byType(FloatingActionButton), findsNothing);
+
+      // 内容模板列表中，文书类型分组头与内容模板行的 ⋮ 均包含「查看文书类型」
+      final listMores = find.descendant(
+        of: find.byType(ListView),
+        matching: find.byIcon(Icons.more_vert),
+      );
+      expect(listMores, findsNWidgets(2));
+      await tester.tap(listMores.first);
+      await tester.pumpAndSettle();
+      expect(find.text('查看文书类型'), findsOneWidget);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+
+      await tester.tap(listMores.last);
+      await tester.pumpAndSettle();
+      expect(find.text('查看文书类型'), findsOneWidget);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: TemplateListPage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('新建'), findsOneWidget);
+      expect(find.text('新建文书类型'), findsOneWidget);
+      expect(find.byIcon(Icons.download), findsNothing);
+      expect(find.byType(FloatingActionButton), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'TemplateEditorPage and ContentTemplateEditorPage unify AppBar (保存 + ⋮) and support deletion',
+    (tester) async {
+      tester.view.physicalSize = const Size(375, 667);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final t1 = Template(
+        id: 't1',
+        name: '入院记录',
+        slots: const [
+          TemplateSlot(key: 'cc', label: '主诉', type: SlotType.text),
+        ],
+      );
+      final ct1 = ContentTemplate(
+        id: 'ct1',
+        structureTemplateId: 't1',
+        name: '冠心病模板',
+        slots: {'cc': const SlotContent(examples: ['胸痛3小时'])},
+      );
+
+      final fakeRepo = _FakeTemplateRepo()..byId['t1'] = t1;
+      final fakeCtRepo = _FakeContentTemplateRepo()
+        ..byId['ct1'] = ct1
+        ..byStructure['t1'] = [ct1];
+
+      final router = GoRouter(
+        initialLocation: '/templates/t1/edit',
+        routes: [
+          GoRoute(path: '/', builder: (_, _) => const Scaffold(body: Text('HOME'))),
+          GoRoute(
+            path: '/templates/:id/edit',
+            builder: (_, s) => TemplateEditorPage(templateId: s.pathParameters['id']),
+          ),
+          GoRoute(
+            path: '/templates/:sid/content/:cid/edit',
+            builder: (_, s) => ContentTemplateEditorPage(
+              structureTemplateId: s.pathParameters['sid']!,
+              contentTemplateId: s.pathParameters['cid']!,
+            ),
+          ),
+        ],
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          settingsRepositoryProvider.overrideWithValue(MockSettingsRepo()),
+          templateRepositoryProvider.overrideWithValue(fakeRepo),
+          contentTemplateRepositoryProvider.overrideWithValue(fakeCtRepo),
+          templatesProvider.overrideWith((_) => Stream.value([t1])),
+          contentTemplatesProvider('t1').overrideWith((_) => Stream.value([ct1])),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp.router(routerConfig: router),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. TemplateEditorPage: AppBar has 保存 + ⋮, no standalone cloud_upload
+      expect(find.text('保存'), findsOneWidget);
+      expect(find.byIcon(Icons.more_vert), findsOneWidget);
+      expect(find.byIcon(Icons.cloud_upload_outlined), findsNothing);
+
+      // Open ⋮ menu on small screen (375x667) and verify 删除文书类型 is tappable
+      await tester.tap(find.byIcon(Icons.more_vert));
+      await tester.pumpAndSettle();
+      expect(find.text('删除文书类型'), findsOneWidget);
+      await tester.tap(find.text('删除文书类型'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('删除'));
+      await tester.pumpAndSettle();
+      expect(fakeRepo.deletedIds, ['t1']);
+
+      // 2. ContentTemplateEditorPage: AppBar has 保存 + ⋮, no standalone cloud_upload or 另存为
+      router.go('/templates/t1/content/ct1/edit');
+      fakeRepo.byId['t1'] = t1;
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect(find.text('保存'), findsOneWidget);
+      expect(find.text('另存为'), findsNothing);
+      expect(find.byIcon(Icons.cloud_upload_outlined), findsNothing);
+      expect(find.byIcon(Icons.more_vert), findsOneWidget);
+
+      await tester.tap(find.byIcon(Icons.more_vert));
+      await tester.pumpAndSettle();
+      expect(find.text('另存副本'), findsOneWidget);
+      expect(find.text('分享模板'), findsOneWidget);
+      expect(find.byIcon(Icons.share_outlined), findsOneWidget);
+      expect(find.text('发布到广场'), findsOneWidget);
+      expect(find.text('删除内容模板'), findsOneWidget);
+      await tester.tap(find.text('删除内容模板'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('删除'));
+      await tester.pumpAndSettle();
+      expect(fakeCtRepo.deletedIds, ['ct1']);
+      await tester.pump(const Duration(seconds: 3));
     },
   );
 }

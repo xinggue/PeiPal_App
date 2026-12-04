@@ -285,9 +285,13 @@ class _EngineCExportSheetState extends ConsumerState<EngineCExportSheet> {
               children: [
                 Expanded(
                   child: Text(
-                    widget.diagnosisOnlyMode
-                        ? '导出词库 · $catalogName'
-                        : '导出模板 · ${t?.name ?? ""}',
+                    widget.publishKind.isNotEmpty
+                        ? (widget.diagnosisOnlyMode
+                            ? '发布词库 · $catalogName'
+                            : '发布到广场 · ${widget.focusContentTemplate?.name ?? t?.name ?? ""}')
+                        : (widget.diagnosisOnlyMode
+                            ? '分享词库 · $catalogName'
+                            : '分享模板 · ${widget.focusContentTemplate?.name ?? t?.name ?? ""}'),
                     style: const TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.bold,
@@ -355,7 +359,7 @@ class _EngineCExportSheetState extends ConsumerState<EngineCExportSheet> {
             if (widget.publishKind.isEmpty)
               FilledButton(
                 onPressed: () => _confirmExport(allLibraryTags),
-                child: const Text('确认导出'),
+                child: const Text('下一步'),
               )
             else
               FilledButton(

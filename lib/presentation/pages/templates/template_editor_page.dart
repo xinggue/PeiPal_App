@@ -10,8 +10,8 @@ import '../../../domain/models/typing_profile.dart';
 import '../../../providers/providers.dart';
 import '../../widgets/templates/pipeline_grid.dart';
 import 'slot_editor_sheet.dart';
+import 'template_actions_sheet.dart';
 import 'typing_flow_tab.dart';
-import '../../widgets/engine_c/engine_c_sheets.dart';
 
 class TemplateEditorPage extends ConsumerStatefulWidget {
   final String? templateId;
@@ -226,6 +226,37 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
     return candidate;
   }
 
+  Template _buildCurrentTemplate() {
+    return Template(
+      id: widget.templateId,
+      name: _nameCtrl.text.trim().isEmpty ? '未命名' : _nameCtrl.text.trim(),
+      version: _versionCtrl.text.trim(),
+      slots: List.from(_slots),
+      pipeline: _pipeline ?? PipelineGraph(),
+      typingProfiles: List.from(_typingProfiles),
+      createdAt: _createdAt,
+    );
+  }
+
+  void _openMoreActions() {
+    final currentTemplate = _buildCurrentTemplate();
+    showTemplateActionsSheet(
+      context,
+      ref,
+      currentTemplate,
+      onDuplicate: () async {
+        final ok =
+            await duplicateStructureTemplate(context, ref, currentTemplate);
+        if (ok && mounted) {
+          context.pop();
+        }
+      },
+      onDeleted: () {
+        if (mounted && context.canPop()) context.pop();
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final titleText = widget.isReadOnly
@@ -236,37 +267,31 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
       appBar: AppBar(
         title: Text(titleText),
         actions: [
+          if (!widget.isReadOnly)
+            Padding(
+              padding: EdgeInsets.only(right: _isNew ? 8 : 2),
+              child: FilledButton.tonal(
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
+                onPressed: _isSaving ? null : _save,
+                child: _isSaving
+                    ? const SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text(
+                        '保存',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+              ),
+            ),
           if (!widget.isReadOnly && !_isNew)
             IconButton(
-              tooltip: '发布到在线模板广场',
-              icon: const Icon(Icons.cloud_upload_outlined),
-              onPressed: () {
-                final currentTemplate = Template(
-                  id: widget.templateId,
-                  name: _nameCtrl.text.trim().isEmpty ? '未命名' : _nameCtrl.text.trim(),
-                  version: _versionCtrl.text.trim(),
-                  slots: _slots,
-                  pipeline: _pipeline ?? PipelineGraph(),
-                  typingProfiles: _typingProfiles,
-                  createdAt: _createdAt,
-                );
-                EngineCExportSheet.showForTemplate(
-                  context,
-                  currentTemplate,
-                  publishKind: 'structure',
-                );
-              },
-            ),
-          if (!widget.isReadOnly)
-            TextButton(
-              onPressed: _isSaving ? null : _save,
-              child: _isSaving
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Text('保存'),
+              tooltip: '更多操作',
+              icon: const Icon(Icons.more_vert),
+              onPressed: _isSaving ? null : _openMoreActions,
             ),
         ],
       ),

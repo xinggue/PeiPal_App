@@ -7,6 +7,7 @@ import '../../../core/theme/app_theme.dart';
 import '../../../domain/models/typing_action_block.dart';
 import '../../../providers/providers.dart';
 import '../../widgets/ble/typing_preset_block_editor_page.dart';
+import '../../widgets/common/app_sheet.dart';
 import '../../widgets/common/app_toast.dart';
 
 /// 独立的快捷动作预设管理页面 (/typing-presets)
@@ -47,21 +48,18 @@ class _TypingPresetsPageState extends ConsumerState<TypingPresetsPage> {
     }
   }
 
-  Future<void> _exportPreset(TypingBlockPreset preset) async {
-    final jsonStr = const JsonEncoder.withIndent('  ').convert(preset.toJson());
+  Future<void> _exportJsonDialog({
+    required String title,
+    required String jsonStr,
+  }) async {
     await showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('导出动作预设 · ${preset.name}'),
+        title: Text(title),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
-              '已生成该动作预设的配置文本，您可以直接复制分享给他人导入使用：',
-              style: TextStyle(fontSize: 12.5, color: Colors.grey),
-            ),
-            const SizedBox(height: 10),
             Container(
               constraints: const BoxConstraints(maxHeight: 220),
               padding: const EdgeInsets.all(10),
@@ -91,12 +89,31 @@ class _TypingPresetsPageState extends ConsumerState<TypingPresetsPage> {
               await Clipboard.setData(ClipboardData(text: jsonStr));
               if (ctx.mounted) {
                 Navigator.pop(ctx);
+              }
+              if (mounted) {
                 showAppToast(context, '配置已复制到剪贴板');
               }
             },
           ),
         ],
       ),
+    );
+  }
+
+  Future<void> _exportPreset(TypingBlockPreset preset) async {
+    final jsonStr = const JsonEncoder.withIndent('  ').convert(preset.toJson());
+    await _exportJsonDialog(
+      title: '分享动作预设 · ${preset.name}',
+      jsonStr: jsonStr,
+    );
+  }
+
+  Future<void> _exportAllPresets(List<TypingBlockPreset> presets) async {
+    final jsonStr = const JsonEncoder.withIndent('  ')
+        .convert(presets.map((p) => p.toJson()).toList());
+    await _exportJsonDialog(
+      title: '分享全部预设（${presets.length} 套）',
+      jsonStr: jsonStr,
     );
   }
 
@@ -175,78 +192,149 @@ class _TypingPresetsPageState extends ConsumerState<TypingPresetsPage> {
   }
 
   void _showPresetActions(TypingBlockPreset preset) {
-    showModalBottomSheet(
+    showAppSheet<void>(
       context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Text(
-                preset.name,
-                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-              ),
-            ),
-            ListTile(
-              leading: const Icon(Icons.edit_outlined),
-              title: const Text('编辑动作'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _openEditor(existing: preset);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.copy_outlined),
-              title: const Text('另存为副本'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _duplicate(preset);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.ios_share),
-              title: const Text('导出配置'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _exportPreset(preset);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.delete, color: Colors.red),
-              title: const Text('删除动作', style: TextStyle(color: Colors.red)),
-              onTap: () async {
-                Navigator.pop(ctx);
-                final confirm = await showDialog<bool>(
-                  context: context,
-                  builder: (dCtx) => AlertDialog(
-                    title: const Text('确认删除'),
-                    content: Text('确定删除动作预设「${preset.name}」吗？'),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(dCtx, false),
-                        child: const Text('取消'),
+      builder: (ctx) => ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(ctx).height * 0.78,
+        ),
+        child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 2, 20, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        preset.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                      FilledButton(
-                        style: FilledButton.styleFrom(
-                            backgroundColor: Colors.red),
-                        onPressed: () => Navigator.pop(dCtx, true),
-                        child: const Text('删除'),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${preset.blocks.length} 个步骤',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                        ),
                       ),
                     ],
                   ),
-                );
-                if (confirm == true && mounted) {
-                  await ref
-                      .read(typingBlockPresetsProvider.notifier)
-                      .deletePreset(preset.id);
-                  if (mounted) {
-                    showAppToast(context, '已删除「${preset.name}」');
-                  }
-                }
-              },
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.copy_all_outlined),
+                  title: const Text('另存副本'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _duplicate(preset);
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.share_outlined),
+                  title: const Text('分享配置'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _exportPreset(preset);
+                  },
+                ),
+                const Divider(height: 1, indent: 16, endIndent: 16),
+                ListTile(
+                  leading: const Icon(Icons.delete_outline, color: Colors.red),
+                  title:
+                      const Text('删除动作', style: TextStyle(color: Colors.red)),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    final confirm = await showDialog<bool>(
+                      context: context,
+                      builder: (dCtx) => AlertDialog(
+                        title: const Text('确认删除'),
+                        content: Text('确定删除动作预设「${preset.name}」吗？'),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(dCtx, false),
+                            child: const Text('取消'),
+                          ),
+                          FilledButton(
+                            style: FilledButton.styleFrom(
+                                backgroundColor: Colors.red),
+                            onPressed: () => Navigator.pop(dCtx, true),
+                            child: const Text('删除'),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (confirm == true && mounted) {
+                      await ref
+                          .read(typingBlockPresetsProvider.notifier)
+                          .deletePreset(preset.id);
+                      if (mounted) {
+                        showAppToast(context, '已删除「${preset.name}」');
+                      }
+                    }
+                  },
+                ),
+              ],
             ),
-          ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showPageMoreMenu(List<TypingBlockPreset> allPresets) {
+    showAppSheet<void>(
+      context: context,
+      builder: (ctx) => ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(ctx).height * 0.78,
+        ),
+        child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(20, 2, 20, 12),
+                  child: Text(
+                    '更多操作',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                  ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.file_download_outlined),
+                  title: const Text('导入预设'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _importPreset();
+                  },
+                ),
+                if (allPresets.isNotEmpty)
+                  ListTile(
+                    leading: const Icon(Icons.share_outlined),
+                    title: const Text('分享全部预设'),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      _exportAllPresets(allPresets);
+                    },
+                  ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -266,22 +354,31 @@ class _TypingPresetsPageState extends ConsumerState<TypingPresetsPage> {
 
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final showAddCard = query.isEmpty;
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('快捷动作预设'),
         actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 2),
+            child: FilledButton.tonal(
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+              ),
+              onPressed: () => _openEditor(),
+              child: const Text(
+                '新建',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
+          ),
           IconButton(
-            icon: const Icon(Icons.download),
-            tooltip: '导入预设配置',
-            onPressed: _importPreset,
+            icon: const Icon(Icons.more_vert),
+            tooltip: '更多操作',
+            onPressed: () => _showPageMoreMenu(allPresets),
           ),
         ],
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        icon: const Icon(Icons.add),
-        label: const Text('新建动作预设'),
-        onPressed: () => _openEditor(),
       ),
       body: Column(
         children: [
@@ -326,21 +423,66 @@ class _TypingPresetsPageState extends ConsumerState<TypingPresetsPage> {
                           style: const TextStyle(
                               color: Colors.grey, fontSize: 16),
                         ),
-                        const SizedBox(height: 8),
-                        Text(
-                          query.isEmpty
-                              ? '点击下方按钮新建，或在模板输入方案与悬浮窗中直接使用'
-                              : '尝试更换搜索词',
-                          style: const TextStyle(
-                              color: Colors.grey, fontSize: 13),
-                        ),
+                        if (query.isEmpty) ...[
+                          const SizedBox(height: 20),
+                          FilledButton.icon(
+                            icon: const Icon(Icons.add),
+                            label: const Text('新建动作预设'),
+                            onPressed: () => _openEditor(),
+                          ),
+                        ] else ...[
+                          const SizedBox(height: 8),
+                          const Text(
+                            '尝试更换搜索词',
+                            style: TextStyle(color: Colors.grey, fontSize: 13),
+                          ),
+                        ],
                       ],
                     ),
                   )
                 : ListView.builder(
-                    padding: const EdgeInsets.symmetric(vertical: 6),
-                    itemCount: filtered.length,
+                    padding: const EdgeInsets.fromLTRB(0, 6, 0, 24),
+                    itemCount: filtered.length + (showAddCard ? 1 : 0),
                     itemBuilder: (context, index) {
+                      if (showAddCard && index == filtered.length) {
+                        return Card(
+                          margin: AppTheme.cardListMargin,
+                          color: colorScheme.primaryContainer
+                              .withValues(alpha: 0.16),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            side: BorderSide(
+                              color: colorScheme.primary.withValues(alpha: 0.3),
+                            ),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: InkWell(
+                            onTap: () => _openEditor(),
+                            child: SizedBox(
+                              height: 72,
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(
+                                    Icons.add_rounded,
+                                    size: 20,
+                                    color: colorScheme.primary,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    '新建动作预设',
+                                    style: TextStyle(
+                                      fontSize: 14.5,
+                                      fontWeight: FontWeight.w500,
+                                      color: colorScheme.primary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      }
                       final p = filtered[index];
                       return Card(
                         margin: AppTheme.cardListMargin,
@@ -412,6 +554,7 @@ class _TypingPresetsPageState extends ConsumerState<TypingPresetsPage> {
                           ),
                           trailing: IconButton(
                             icon: const Icon(Icons.more_vert),
+                            tooltip: '更多操作',
                             onPressed: () => _showPresetActions(p),
                           ),
                           onTap: () => _openEditor(existing: p),

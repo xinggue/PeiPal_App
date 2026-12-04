@@ -4,11 +4,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../core/theme/app_theme.dart';
-import '../../../domain/models/content_template.dart';
 import '../../../domain/models/template.dart';
 import '../../../providers/providers.dart';
-import '../../../providers/storefront_compliance_provider.dart';
-import '../../widgets/engine_c/engine_c_sheets.dart';
+import '../../widgets/common/app_sheet.dart';
+import 'template_actions_sheet.dart';
 
 class ContentTemplateListPage extends ConsumerWidget {
   const ContentTemplateListPage({super.key});
@@ -21,20 +20,28 @@ class ContentTemplateListPage extends ConsumerWidget {
       appBar: AppBar(
         title: const Text('内容模板'),
         actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 2),
+            child: FilledButton.tonal(
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+              ),
+              onPressed: () => _pickStructureAndCreate(context, ref),
+              child: const Text(
+                '新建',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
+          ),
           IconButton(
-            icon: const Icon(Icons.download),
-            tooltip: '导入内容模板',
-            onPressed: () => EngineCImportSheet.show(
+            icon: const Icon(Icons.more_vert),
+            tooltip: '更多操作',
+            onPressed: () => showTemplatesPageMenu(
               context,
-              title: '导入内容模板',
+              importTitle: '导入内容模板',
             ),
           ),
         ],
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        icon: const Icon(Icons.add),
-        label: const Text('新建内容模板'),
-        onPressed: () => _pickStructureAndCreate(context, ref),
       ),
       body: templatesAsync.when(
         data: (templates) {
@@ -81,33 +88,42 @@ class ContentTemplateListPage extends ConsumerWidget {
       return;
     }
 
-    final picked = await showModalBottomSheet<Template>(
+    final picked = await showAppSheet<Template>(
       context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Padding(
-              padding: EdgeInsets.all(16),
-              child: Text('选择基于哪个文书类型创建',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-            ),
-            Flexible(
-              child: ListView(
-                shrinkWrap: true,
-                children: [
-                  for (final t in templates)
-                    ListTile(
-                      leading: const Icon(Icons.schema_outlined),
-                      title: Text(t.name),
-                      subtitle: Text('${t.slots.length} 个字段'),
-                      onTap: () => Navigator.pop(ctx, t),
-                    ),
-                ],
+      builder: (ctx) => ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(ctx).height * 0.72,
+        ),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Padding(
+                padding: EdgeInsets.fromLTRB(20, 2, 20, 12),
+                child: Text(
+                  '选择基于哪个文书类型创建',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                ),
               ),
-            ),
-          ],
+              const Divider(height: 1),
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    for (final t in templates)
+                      ListTile(
+                        leading: const Icon(Icons.schema_outlined),
+                        title: Text(t.name),
+                        subtitle: Text('${t.slots.length} 个字段'),
+                        onTap: () => Navigator.pop(ctx, t),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -127,7 +143,6 @@ class _StructureSection extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final ctsAsync = ref.watch(contentTemplatesProvider(template.id));
 
-    final isAiRestricted = ref.watch(isChinaAiRestrictedProvider);
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final slotNames = template.slots.map((s) => s.label).join('、');
@@ -214,10 +229,29 @@ class _StructureSection extends ConsumerWidget {
               ],
             ),
           ),
-          trailing: IconButton(
-            icon: Icon(Icons.add_circle, color: colorScheme.primary, size: 24),
-            tooltip: '为该文书类型新建内容模板',
-            onPressed: () => context.push('/templates/${template.id}/content/new'),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: Icon(Icons.add_circle,
+                    color: colorScheme.primary, size: 22),
+                tooltip: '新建内容模板',
+                onPressed: () =>
+                    context.push('/templates/${template.id}/content/new'),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.more_vert, size: 20),
+                tooltip: '更多操作',
+                onPressed: () => showTemplateActionsSheet(
+                  context,
+                  ref,
+                  template,
+                  showViewStructure: true,
+                ),
+              ),
+            ],
           ),
           children: [
             ctsAsync.when(
@@ -280,58 +314,15 @@ class _StructureSection extends ConsumerWidget {
                               ct.name,
                               style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
                             ),
-                            trailing: PopupMenuButton<String>(
-                              onSelected: (action) {
-                                if (action == 'edit') {
-                                  context.push(
-                                      '/templates/${template.id}/content/${ct.id}/edit');
-                                } else if (action == 'duplicate') {
-                                  _duplicateTemplate(context, ref, ct);
-                                } else if (action == 'migrate') {
-                                  _pickTargetStructureAndMigrate(
-                                      context, ref, ct);
-                                } else if (action == 'publish') {
-                                  EngineCExportSheet.showForTemplate(
-                                    context,
-                                    template,
-                                    focusContentTemplate: ct,
-                                    publishKind: 'content',
-                                  );
-                                } else if (action == 'export') {
-                                  EngineCExportSheet.showForTemplate(
-                                    context,
-                                    template,
-                                    focusContentTemplate: ct,
-                                  );
-                                } else if (action == 'delete') {
-                                  _confirmDelete(context, ref, ct);
-                                }
-                              },
-                              itemBuilder: (ctx) => [
-                                const PopupMenuItem(value: 'edit', child: Text('编辑')),
-                                const PopupMenuItem(
-                                  value: 'duplicate',
-                                  child: Text('另存副本…'),
-                                ),
-                                if (!isAiRestricted)
-                                  const PopupMenuItem(
-                                    value: 'migrate',
-                                    child: Text('迁移到其他文书…'),
-                                  ),
-                                const PopupMenuItem(
-                                  value: 'publish',
-                                  child: Text('发布到广场'),
-                                ),
-                                const PopupMenuItem(
-                                  value: 'export',
-                                  child: Text('导出模板'),
-                                ),
-                                const PopupMenuItem(
-                                  value: 'delete',
-                                  child:
-                                      Text('删除', style: TextStyle(color: Colors.red)),
-                                ),
-                              ],
+                            trailing: IconButton(
+                              icon: const Icon(Icons.more_vert),
+                              tooltip: '更多操作',
+                              onPressed: () => showContentTemplateActionsSheet(
+                                context,
+                                ref,
+                                structureTemplate: template,
+                                contentTemplate: ct,
+                              ),
                             ),
                             onTap: () => context.push(
                                 '/templates/${template.id}/content/${ct.id}/edit'),
@@ -356,135 +347,5 @@ class _StructureSection extends ConsumerWidget {
         ),
       ),
     );
-  }
-
-  Future<void> _confirmDelete(
-      BuildContext context, WidgetRef ref, ContentTemplate ct) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('确认删除'),
-        content: Text('确认删除内容模板「${ct.name}」吗？'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消')),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('删除'),
-          ),
-        ],
-      ),
-    );
-
-    if (ok == true) {
-      await ref.read(contentTemplateRepositoryProvider).delete(ct.id);
-      ref.invalidate(contentTemplatesProvider(template.id));
-    }
-  }
-
-  Future<void> _duplicateTemplate(
-    BuildContext context,
-    WidgetRef ref,
-    ContentTemplate ct,
-  ) async {
-    final nameCtrl = TextEditingController(text: '${ct.name}（副本）');
-    final newName = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('另存为新内容模板'),
-        content: TextField(
-          controller: nameCtrl,
-          autofocus: true,
-          decoration: const InputDecoration(
-            labelText: '新模板名称',
-            border: OutlineInputBorder(),
-            isDense: true,
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final v = nameCtrl.text.trim();
-              if (v.isEmpty) return;
-              Navigator.pop(ctx, v);
-            },
-            child: const Text('另存'),
-          ),
-        ],
-      ),
-    );
-    nameCtrl.dispose();
-
-    if (newName == null || newName.isEmpty) return;
-
-    final copy = ContentTemplate(
-      structureTemplateId: ct.structureTemplateId,
-      name: newName,
-      globalGuidance: ct.globalGuidance,
-      fullExample: ct.fullExample,
-      slots: Map<String, SlotContent>.from(ct.slots),
-    );
-    await ref.read(contentTemplateRepositoryProvider).insert(copy);
-    ref.invalidate(contentTemplatesProvider(template.id));
-    if (context.mounted) {
-      showAppToast(context, '已另存为「$newName」');
-    }
-  }
-
-  Future<void> _pickTargetStructureAndMigrate(
-    BuildContext context,
-    WidgetRef ref,
-    ContentTemplate sourceCt,
-  ) async {
-    final allTemplates = ref.read(templatesProvider).valueOrNull ?? [];
-    if (allTemplates.isEmpty) return;
-
-    final picked = await showModalBottomSheet<Template>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Text(
-                '将「${sourceCt.name}」迁移到哪个文书类型？',
-                style:
-                    const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-              ),
-            ),
-            Flexible(
-              child: ListView(
-                shrinkWrap: true,
-                children: [
-                  for (final t in allTemplates)
-                    ListTile(
-                      leading: const Icon(Icons.schema_outlined),
-                      title: Text(t.name),
-                      subtitle: Text(
-                        '${t.slots.length} 个字段${t.id == template.id ? "（当前文书类型）" : ""}',
-                      ),
-                      onTap: () => Navigator.pop(ctx, t),
-                    ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-
-    if (picked != null && context.mounted) {
-      context.push(
-        '/templates/${picked.id}/content/new?migrateFrom=${sourceCt.id}',
-      );
-    }
   }
 }

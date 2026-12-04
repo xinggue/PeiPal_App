@@ -10,6 +10,7 @@ import '../../../data/services/hub/hub_payload.dart';
 import '../../../data/services/hub/hub_service.dart';
 import '../../../providers/providers.dart';
 import '../../../providers/storefront_compliance_provider.dart';
+import '../../widgets/common/app_sheet.dart';
 import '../../widgets/common/app_toast.dart';
 import '../../widgets/engine_c/engine_c_sheets.dart';
 import '../templates/content_template_editor_page.dart';
@@ -307,29 +308,106 @@ class _TemplateHubPageState extends ConsumerState<TemplateHubPage> {
     }
   }
 
+  void _showHubMoreMenu() {
+    showAppSheet<void>(
+      context: context,
+      builder: (ctx) {
+        final cs = Theme.of(ctx).colorScheme;
+        return ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.78,
+          ),
+          child: SafeArea(
+            top: false,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 2, 20, 12),
+                    child: Text(
+                      widget.structureId.isEmpty ? '在线模板广场' : '文书内容',
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: Icon(
+                      _mineOnly ? Icons.person : Icons.person_outline,
+                      color: _mineOnly ? cs.primary : null,
+                    ),
+                    title: Text(
+                      '只看我发布的',
+                      style: _mineOnly
+                          ? TextStyle(
+                              color: cs.primary,
+                              fontWeight: FontWeight.w600,
+                            )
+                          : null,
+                    ),
+                    trailing: _mineOnly
+                        ? Icon(Icons.check, size: 18, color: cs.primary)
+                        : null,
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      setState(() => _mineOnly = !_mineOnly);
+                      _load();
+                    },
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.refresh_rounded),
+                    title: const Text('刷新列表'),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      _load();
+                    },
+                  ),
+                  const Divider(height: 1, indent: 16, endIndent: 16),
+                  ListTile(
+                    leading: const Icon(Icons.settings_outlined),
+                    title: const Text('模板库设置'),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      _settings();
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.structureId.isEmpty ? '在线模板广场' : '文书内容'),
         actions: [
-          IconButton(
-            tooltip: _mineOnly ? '查看全部' : '只看我的',
-            icon: Icon(_mineOnly ? Icons.person : Icons.person_outline),
-            onPressed: () {
-              setState(() => _mineOnly = !_mineOnly);
-              _load();
-            },
+          Padding(
+            padding: const EdgeInsets.only(right: 2),
+            child: FilledButton.tonal(
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+              ),
+              onPressed: _publish,
+              child: const Text(
+                '发布',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
           ),
           IconButton(
-            tooltip: '模板库设置',
-            icon: const Icon(Icons.settings_outlined),
-            onPressed: _settings,
-          ),
-          IconButton(
-            tooltip: '发布',
-            icon: const Icon(Icons.cloud_upload_outlined),
-            onPressed: _publish,
+            tooltip: '更多操作',
+            icon: const Icon(Icons.more_vert),
+            onPressed: _showHubMoreMenu,
           ),
         ],
       ),
@@ -374,6 +452,22 @@ class _TemplateHubPageState extends ConsumerState<TemplateHubPage> {
                     ),
                   ),
                 ),
+                if (_mineOnly)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                      child: InputChip(
+                        avatar: const Icon(Icons.person, size: 16),
+                        label: const Text('仅看我发布的'),
+                        visualDensity: VisualDensity.compact,
+                        onDeleted: () {
+                          setState(() => _mineOnly = false);
+                          _load();
+                        },
+                      ),
+                    ),
+                  ),
                 Expanded(
                   child: _loading
                       ? const Center(child: CircularProgressIndicator())

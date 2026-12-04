@@ -9,6 +9,7 @@ import '../../../data/services/engine_c/config_file_io.dart';
 import '../../../domain/models/catalog_definition.dart';
 import '../../../domain/models/favorite_diagnosis.dart';
 import '../../../providers/providers.dart';
+import '../../widgets/common/app_sheet.dart';
 import '../../widgets/common/catalog_visuals.dart';
 import '../../widgets/diagnosis/catalog_entry_detail_dialog.dart';
 import '../../widgets/engine_c/engine_c_sheets.dart';
@@ -557,6 +558,88 @@ class _FavoriteDiagnosisPageState extends ConsumerState<FavoriteDiagnosisPage> {
     }
   }
 
+  void _showPageMoreMenu({required bool publishEnabled}) {
+    showAppSheet<void>(
+      context: context,
+      builder: (ctx) => ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(ctx).height * 0.78,
+        ),
+        child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 2, 20, 12),
+                  child: Text(
+                    '标准词条库 · $_catalogLabel',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.add),
+                  title: const Text('新建词条'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _openCustomAddDialog();
+                  },
+                ),
+                if (publishEnabled) ...[
+                  const Divider(height: 1, indent: 16, endIndent: 16),
+                  ListTile(
+                    leading: const Icon(Icons.file_download_outlined),
+                    title: const Text('导入词条'),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      EngineCImportSheet.show(
+                        context,
+                        title: '导入标准词条库',
+                      );
+                    },
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.share_outlined),
+                    title: const Text('分享词条'),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      EngineCExportSheet.showForDiagnoses(
+                        context,
+                        catalogType: _catalogType,
+                        initialTag: _selectedTagFilter,
+                      );
+                    },
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.cloud_upload_outlined),
+                    title: const Text('发布到广场'),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      EngineCExportSheet.showForDiagnoses(
+                        context,
+                        initialTag: _selectedTagFilter,
+                        publishKind: 'diagnosis',
+                      );
+                    },
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final catalogsAsync = ref.watch(catalogsProvider);
@@ -584,39 +667,11 @@ class _FavoriteDiagnosisPageState extends ConsumerState<FavoriteDiagnosisPage> {
               onPressed: _openSearchPage,
             ),
           IconButton(
-            icon: const Icon(Icons.add),
-            tooltip: '手动新建词条',
-            onPressed: () => _openCustomAddDialog(),
+            icon: const Icon(Icons.more_vert),
+            tooltip: '更多操作',
+            onPressed: () =>
+                _showPageMoreMenu(publishEnabled: publishEnabled),
           ),
-          if (publishEnabled)
-            IconButton(
-              icon: const Icon(Icons.cloud_upload_outlined),
-              tooltip: '发布到在线模板广场',
-              onPressed: () => EngineCExportSheet.showForDiagnoses(
-                context,
-                initialTag: _selectedTagFilter,
-                publishKind: 'diagnosis',
-              ),
-            ),
-          if (publishEnabled)
-            IconButton(
-              icon: const Icon(Icons.ios_share),
-              tooltip: '导出模板',
-              onPressed: () => EngineCExportSheet.showForDiagnoses(
-                context,
-                catalogType: _catalogType,
-                initialTag: _selectedTagFilter,
-              ),
-            ),
-          if (publishEnabled)
-            IconButton(
-              icon: const Icon(Icons.download),
-              tooltip: '导入词条',
-              onPressed: () => EngineCImportSheet.show(
-                context,
-                title: '导入标准词条库',
-              ),
-            ),
         ],
       ),
       body: Row(

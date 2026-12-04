@@ -5,7 +5,6 @@ import 'package:go_router/go_router.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../domain/models/template.dart';
 import '../../../providers/providers.dart';
-import '../../widgets/engine_c/engine_c_sheets.dart';
 import 'template_actions_sheet.dart';
 
 class TemplateListPage extends ConsumerWidget {
@@ -19,20 +18,25 @@ class TemplateListPage extends ConsumerWidget {
       appBar: AppBar(
         title: const Text('文书类型'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.download),
-            tooltip: '导入模板',
-            onPressed: () => EngineCImportSheet.show(
-              context,
-              title: '导入模板',
+          Padding(
+            padding: const EdgeInsets.only(right: 2),
+            child: FilledButton.tonal(
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+              ),
+              onPressed: () => context.push('/templates/new'),
+              child: const Text(
+                '新建',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
             ),
           ),
+          IconButton(
+            icon: const Icon(Icons.more_vert),
+            tooltip: '更多操作',
+            onPressed: () => showTemplatesPageMenu(context),
+          ),
         ],
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        icon: const Icon(Icons.add),
-        label: const Text('新建文书类型'),
-        onPressed: () => context.push('/templates/new'),
       ),
       body: templates.when(
         data: (list) => _buildList(context, ref, list),
@@ -53,14 +57,10 @@ class TemplateListPage extends ConsumerWidget {
             const SizedBox(height: 16),
             const Text('暂无文书类型',
                 style: TextStyle(color: Colors.grey, fontSize: 16)),
-            const SizedBox(height: 8),
-            const Text('点击下方按钮创建模板，或点击右上角导入配置文本',
-                style: TextStyle(color: Colors.grey, fontSize: 14),
-                textAlign: TextAlign.center),
             const SizedBox(height: 20),
-            ElevatedButton.icon(
+            FilledButton.icon(
               icon: const Icon(Icons.add),
-              label: const Text('创建文书类型'),
+              label: const Text('新建文书类型'),
               onPressed: () => context.push('/templates/new'),
             ),
           ],
@@ -69,9 +69,45 @@ class TemplateListPage extends ConsumerWidget {
     }
 
     return ListView.builder(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      itemCount: templates.length,
+      padding: const EdgeInsets.fromLTRB(0, 8, 0, 24),
+      itemCount: templates.length + 1,
       itemBuilder: (context, index) {
+        if (index == templates.length) {
+          final cs = Theme.of(context).colorScheme;
+          return Card(
+            margin: AppTheme.cardListMargin,
+            color: cs.primaryContainer.withValues(alpha: 0.16),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: BorderSide(
+                color: cs.primary.withValues(alpha: 0.3),
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => context.push('/templates/new'),
+              child: SizedBox(
+                height: 76,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.add_rounded, size: 20, color: cs.primary),
+                    const SizedBox(width: 6),
+                    Text(
+                      '新建文书类型',
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w500,
+                        color: cs.primary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        }
+
         final t = templates[index];
         final profilesCount = t.typingProfiles.length;
         final slotNames = t.slots.map((s) => s.label).join('、');
@@ -112,6 +148,7 @@ class TemplateListPage extends ConsumerWidget {
             ),
             trailing: IconButton(
               icon: const Icon(Icons.more_vert),
+              tooltip: '更多操作',
               onPressed: () => showTemplateActionsSheet(context, ref, t),
             ),
             onTap: () => context.push('/templates/${t.id}/edit'),

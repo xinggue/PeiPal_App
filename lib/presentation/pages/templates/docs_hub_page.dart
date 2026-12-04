@@ -51,11 +51,24 @@ class _DocsHubPageState extends ConsumerState<DocsHubPage> {
       appBar: AppBar(
         title: const Text('文书与模板'),
         actions: [
-          TextButton(
-            onPressed: () => context.push('/templates/new'),
-            child: const Text('新建文书'),
+          Padding(
+            padding: const EdgeInsets.only(right: 2),
+            child: FilledButton.tonal(
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+              ),
+              onPressed: () => context.push('/templates/new'),
+              child: const Text(
+                '新建文书',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
           ),
-          const SizedBox(width: 4),
+          IconButton(
+            icon: const Icon(Icons.more_vert),
+            tooltip: '更多操作',
+            onPressed: () => showTemplatesPageMenu(context),
+          ),
         ],
       ),
       body: ListView(
@@ -431,7 +444,7 @@ class _ExpandedTemplateCard extends ConsumerWidget {
   }
 }
 
-class _ContentTemplateSubRow extends StatelessWidget {
+class _ContentTemplateSubRow extends ConsumerWidget {
   final Template template;
   final ContentTemplate contentTemplate;
 
@@ -441,14 +454,14 @@ class _ContentTemplateSubRow extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final colorScheme = Theme.of(context).colorScheme;
     return InkWell(
       onTap: () => context.push(
         '/templates/${template.id}/content/${contentTemplate.id}/edit',
       ),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
+        padding: const EdgeInsets.fromLTRB(14, 6, 6, 6),
         child: Row(
           children: [
             Icon(
@@ -470,11 +483,22 @@ class _ContentTemplateSubRow extends StatelessWidget {
             ),
             SizedBox(
               width: 40,
-              child: Center(
-                child: Icon(
-                  Icons.chevron_right_rounded,
-                  size: 18,
-                  color: colorScheme.onSurfaceVariant.withValues(alpha: 0.65),
+              height: 36,
+              child: IconButton(
+                padding: EdgeInsets.zero,
+                constraints:
+                    const BoxConstraints.tightFor(width: 40, height: 36),
+                icon: Icon(
+                  Icons.more_vert,
+                  size: 19,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+                tooltip: '更多操作',
+                onPressed: () => showContentTemplateActionsSheet(
+                  context,
+                  ref,
+                  structureTemplate: template,
+                  contentTemplate: contentTemplate,
                 ),
               ),
             ),

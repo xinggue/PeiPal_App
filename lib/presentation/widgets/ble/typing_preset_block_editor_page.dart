@@ -651,10 +651,18 @@ class _TypingPresetBlockEditorPageState
             tooltip: '撤销',
             onPressed: _history.isNotEmpty ? _undo : null,
           ),
-          IconButton(
-            icon: const Icon(Icons.check),
-            tooltip: '保存',
-            onPressed: _save,
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: FilledButton.tonal(
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+              ),
+              onPressed: _save,
+              child: const Text(
+                '保存',
+                style: TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
           ),
         ],
       ),
