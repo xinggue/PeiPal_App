@@ -206,6 +206,7 @@ class DocumentProcessingService extends StateNotifier<int> {
             : '正在查询解析结果',
       );
       tasks.registerTask(task);
+      final activeTask = task;
       final result = await _limiter.run(() async {
         if (token.isCancelled) throw token.cancelError!;
         if (local) {
@@ -227,7 +228,7 @@ class DocumentProcessingService extends StateNotifier<int> {
               onTaskCreated: (id) async {
                 info = info.copyWith(remoteTaskId: id);
                 if (!await write(info)) token.cancel('文件消息已删除');
-                task!.stageDescription = '正在解析文件';
+                activeTask.stageDescription = '正在解析文件';
                 if (mounted) tasks.notifyTaskUpdated();
               },
             );
@@ -237,11 +238,11 @@ class DocumentProcessingService extends StateNotifier<int> {
                     .shouldAutoResume(e, requestStartGen) &&
                 bgResumeCount < maxBgResumes) {
               bgResumeCount++;
-              task!.stageDescription = '切回应用后自动继续...';
+              activeTask.stageDescription = '切回应用后自动继续...';
               if (mounted) tasks.notifyTaskUpdated();
               await AppLifecycleGate.instance
                   .waitUntilForeground(cancelToken: token);
-              task.stageDescription = info.remoteTaskId != null
+              activeTask.stageDescription = info.remoteTaskId != null
                   ? '已回到前台，正在查询解析结果...'
                   : '已回到前台，正在重新上传...';
               if (mounted) tasks.notifyTaskUpdated();
