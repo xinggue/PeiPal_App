@@ -28,7 +28,7 @@ const kTypingTestSamples = <TypingTestSample>[
     description: '会打开 Windows 记事本并输入一段中英双语示例文本。',
     text: '{WIN+R}{DELAY:1000}notepad{ENTER}{DELAY:2000}'
         '你现在看到的是来自小培同学 App 发送的测试文本。\n'
-        'You are now seeing the test text sent from the DocMaster Pei App.\n'
+        'You are now seeing the test text sent from the PeiPal App.\n'
         '中英双语与数字符号测试：1234567890！@#￥%……&*（）——+【】；‘，。/、\n'
         'The quick brown fox jumps over the lazy dog.\n'
         'ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz',
@@ -345,6 +345,9 @@ class _TypingTestPanelState extends ConsumerState<TypingTestPanel> {
               minLines: 3,
               maxLines: 7,
               keyboardType: TextInputType.multiline,
+              onChanged: (value) => setState(() {
+                if (value.isEmpty) _activeSample = null;
+              }),
               decoration: const InputDecoration(
                 hintText: '选择上方测试预设，或直接粘贴待测文本……',
                 border: OutlineInputBorder(),

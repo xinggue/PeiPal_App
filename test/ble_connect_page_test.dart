@@ -7,6 +7,7 @@ import 'package:peipal/data/services/ble/ble_service.dart';
 import 'package:peipal/data/services/ble/timing_params.dart';
 import 'package:peipal/presentation/pages/settings/ble_connect_page.dart';
 import 'package:peipal/presentation/widgets/ble/speed_preset_selector.dart';
+import 'package:peipal/presentation/widgets/ble/typing_test_panel.dart';
 import 'package:peipal/providers/providers.dart';
 
 import 'tutorial_test.dart' show MockSettingsRepo;
@@ -240,6 +241,48 @@ void main() {
 
       expect(find.byType(ListView), findsNothing);
       expect(find.text('字/秒'), findsNWidgets(8));
+    },
+  );
+
+  testWidgets(
+    'TypingTestPanel uses PeiPal branding and shows clear button on manual input',
+    (tester) async {
+      expect(kTypingTestSamples.first.text, contains('PeiPal'));
+      expect(kTypingTestSamples.first.text.toLowerCase(), isNot(contains('docmaster')));
+
+      FlutterSecureStorage.setMockInitialValues({});
+      final container = ProviderContainer(
+        overrides: [
+          settingsRepositoryProvider.overrideWithValue(MockSettingsRepo()),
+          secureStorageProvider.overrideWithValue(const FlutterSecureStorage()),
+          bleServiceProvider.overrideWith((_) => _TestBleService()),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(
+            home: Scaffold(body: TypingTestPanel()),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('清空'), findsNothing);
+
+      await tester.enterText(find.byType(TextField), '手动测试输入');
+      await tester.pumpAndSettle();
+
+      expect(find.text('清空'), findsOneWidget);
+      expect(find.text('6 字符'), findsOneWidget);
+
+      await tester.tap(find.text('清空'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('清空'), findsNothing);
+      expect(find.text('6 字符'), findsNothing);
     },
   );
 }
