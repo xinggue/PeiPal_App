@@ -1,4 +1,9 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:dio/dio.dart';
+
+import '../task/app_lifecycle_gate.dart';
 
 /// 统一解析 LLM 请求异常并提供中文诊断与可重试判断。
 class LlmErrorMapper {
@@ -18,13 +23,23 @@ class LlmErrorMapper {
         if (status == 429 || (status >= 500 && status < 600)) {
           return true;
         }
+        return false;
       }
+      return AppLifecycleGate.isBackgroundDisconnectError(error);
     }
-    return false;
+    return AppLifecycleGate.isBackgroundDisconnectError(error);
   }
 
   /// 转换为对医生友好的排错说明。
   static String describe(Object error) {
+    if (error is SocketException ||
+        error is HttpException ||
+        error is HandshakeException) {
+      return '网络连接中断，请检查网络状态或重试';
+    }
+    if (error is TimeoutException) {
+      return '网络响应超时，请稍后重试';
+    }
     if (error is DioException) {
       if (error.type == DioExceptionType.cancel) return '已取消生成';
       if (error.type == DioExceptionType.connectionTimeout) {

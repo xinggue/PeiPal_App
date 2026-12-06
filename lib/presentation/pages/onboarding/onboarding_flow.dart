@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../../../data/services/api/quick_ai_setup_service.dart';
+import '../../../data/services/task/background_keep_alive_service.dart';
 import '../../../domain/models/asr_provider.dart';
 import '../../../domain/models/llm_provider.dart';
 import '../../../domain/models/ocr_provider.dart';
@@ -41,12 +42,14 @@ class _OnboardingFlowState extends ConsumerState<OnboardingFlow>
     'camera': false,
     'photos': false,
     'bluetooth': false,
+    'notification': false,
   };
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    unawaited(_refreshPermissionStatuses());
   }
 
   @override
@@ -89,6 +92,8 @@ class _OnboardingFlowState extends ConsumerState<OnboardingFlow>
         final connect = await Permission.bluetoothConnect.status;
         bluetooth = scan.isGranted && connect.isGranted;
       }
+      final bgPerm =
+          await BackgroundKeepAliveService.instance.getPermissionStatus();
 
       if (mounted) {
         setState(() {
@@ -96,6 +101,7 @@ class _OnboardingFlowState extends ConsumerState<OnboardingFlow>
           _granted['camera'] = camera.isGranted;
           _granted['photos'] = photos.isGranted || photos.isLimited;
           _granted['bluetooth'] = bluetooth;
+          _granted['notification'] = bgPerm.notificationsEnabled;
         });
       }
     } catch (_) {}
@@ -131,12 +137,16 @@ class _OnboardingFlowState extends ConsumerState<OnboardingFlow>
         bluetooth = true;
       }
 
+      final notification = await BackgroundKeepAliveService.instance
+          .requestNotificationPermission();
+
       if (mounted) {
         setState(() {
           _granted['mic'] = mic.isGranted;
           _granted['camera'] = camera.isGranted;
           _granted['photos'] = photos.isGranted || photos.isLimited;
           _granted['bluetooth'] = bluetooth;
+          _granted['notification'] = notification;
           _requesting = false;
         });
       }
@@ -494,6 +504,7 @@ class _PermissionPage extends StatelessWidget {
       ('camera', '相机', Icons.photo_camera_outlined),
       ('photos', '相册', Icons.photo_library_outlined),
       ('bluetooth', '蓝牙', Icons.bluetooth),
+      ('notification', '通知', Icons.notifications_none_rounded),
     ];
 
     final allGranted = granted.values.every((v) => v);
@@ -519,8 +530,8 @@ class _PermissionPage extends StatelessWidget {
               const SizedBox(height: 8),
               Text(
                 isAiRestricted
-                    ? '用于语音转文字、拍照离线识图与连接键盘设备。'
-                    : '用于录音转文字、拍照识别与连接键盘设备。',
+                    ? '用于语音转文字、拍照离线识图、连接键盘与后台任务提醒。'
+                    : '用于录音转文字、拍照识别、连接键盘与后台任务提醒。',
                 style: TextStyle(
                   fontSize: 13.5,
                   color: colorScheme.onSurfaceVariant,

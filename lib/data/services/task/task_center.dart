@@ -14,7 +14,10 @@ import '../../../domain/models/record_meta.dart';
 import '../generation/output_sanitizer.dart';
 import '../generation/pipeline_executor.dart';
 import '../generation/stage_prompt_compiler.dart';
+import '../../../providers/background_task_settings_provider.dart';
 import '../../../providers/providers.dart';
+import 'app_lifecycle_gate.dart';
+import 'background_keep_alive_service.dart';
 
 const _uuid = Uuid();
 
@@ -90,11 +93,20 @@ class BackgroundTask {
   /// 计算当前实际耗时（运行中则动态计算从创建至今的毫秒数，已结束则取固定 durationMs）
   int get effectiveDurationMs {
     if (isRunning) {
-      return DateTime.now().difference(createdAt).inMilliseconds;
+      final elapsed = DateTime.now().difference(createdAt).inMilliseconds;
+      return elapsed < 0 ? 0 : elapsed;
     }
-    return durationMs > 0
-        ? durationMs
-        : DateTime.now().difference(createdAt).inMilliseconds;
+    if (durationMs > 0) return durationMs;
+    final elapsed = DateTime.now().difference(createdAt).inMilliseconds;
+    return elapsed < 0 ? 0 : elapsed;
+  }
+
+  /// 在任务结束时定格总耗时（若外部尚未写入 durationMs，则按 createdAt 冻结，
+  /// 避免已结束/已取消任务的耗时在后续刷新中继续增长）。
+  void freezeDuration() {
+    if (durationMs > 0) return;
+    final elapsed = DateTime.now().difference(createdAt).inMilliseconds;
+    durationMs = elapsed > 0 ? elapsed : 1;
   }
 
   BackgroundTask copyWith({
@@ -141,8 +153,127 @@ class BackgroundTask {
 class TaskCenter extends ChangeNotifier {
   final Ref _ref;
   final List<BackgroundTask> _tasks = [];
+  final Map<String, TaskStatus> _lastKnownStatus = {};
+  bool _keepAliveActive = false;
+  String _lastKeepAliveSignature = '';
+  DateTime? _lastKeepAliveUpdateAt;
+  int _notificationSeq = 42000;
 
-  TaskCenter(this._ref);
+  TaskCenter(this._ref) {
+    try {
+      _ref.listen<BackgroundTaskSettings>(
+        backgroundTaskSettingsProvider,
+        (_, _) => _syncBackgroundKeepAlive(forceUpdate: true),
+      );
+    } catch (_) {
+      // 测试环境中可能未注入完整 provider 树，安全忽略
+    }
+  }
+
+  BackgroundTaskSettings _readSettings() {
+    try {
+      return _ref.read(backgroundTaskSettingsProvider);
+    } catch (_) {
+      return const BackgroundTaskSettings();
+    }
+  }
+
+  @override
+  void notifyListeners() {
+    _syncBackgroundKeepAlive();
+    super.notifyListeners();
+  }
+
+  void _syncBackgroundKeepAlive({bool forceUpdate = false}) {
+    final settings = _readSettings();
+    final keepAlive = BackgroundKeepAliveService.instance;
+
+    // 1. 检测刚从 running 转变为终态的任务：兜底定格耗时；若 App 在后台则推送完成提醒
+    final currentIds = <String>{};
+    for (final task in _tasks) {
+      currentIds.add(task.id);
+      final prevStatus = _lastKnownStatus[task.id];
+      _lastKnownStatus[task.id] = task.status;
+      if (prevStatus == TaskStatus.running && !task.isRunning) {
+        task.freezeDuration();
+      }
+      if (prevStatus == TaskStatus.running &&
+          !task.isRunning &&
+          !task.isManual &&
+          task.status != TaskStatus.cancelled &&
+          settings.completionNotificationEnabled &&
+          !AppLifecycleGate.instance.isForeground) {
+        final (title, body) = _buildCompletionNotificationText(task);
+        unawaited(
+          keepAlive.showCompletionNotification(
+            id: ++_notificationSeq,
+            title: title,
+            body: body,
+          ),
+        );
+      }
+    }
+    _lastKnownStatus.removeWhere((id, _) => !currentIds.contains(id));
+
+    // 2. 同步 Android 前台服务通知 / iOS beginBackgroundTask 保活句柄
+    final activeNetTasks =
+        _tasks.where((t) => t.isRunning && !t.isManual).toList();
+    if (activeNetTasks.isNotEmpty && settings.keepAliveEnabled) {
+      final primary = activeNetTasks.first;
+      final title = activeNetTasks.length == 1
+          ? primary.title
+          : '正在执行 ${activeNetTasks.length} 项任务';
+      final body = activeNetTasks.length == 1
+          ? primary.stageDescription
+          : '${primary.title} · ${primary.stageDescription}';
+      final signature = '$title|$body';
+
+      if (!_keepAliveActive) {
+        _keepAliveActive = true;
+        _lastKeepAliveSignature = signature;
+        _lastKeepAliveUpdateAt = DateTime.now();
+        unawaited(keepAlive.startKeepAlive(title: title, body: body));
+      } else if (forceUpdate || signature != _lastKeepAliveSignature) {
+        final now = DateTime.now();
+        final last = _lastKeepAliveUpdateAt;
+        if (forceUpdate ||
+            last == null ||
+            now.difference(last) >= const Duration(milliseconds: 400)) {
+          _lastKeepAliveSignature = signature;
+          _lastKeepAliveUpdateAt = now;
+          unawaited(keepAlive.updateKeepAlive(title: title, body: body));
+        }
+      }
+    } else if (_keepAliveActive) {
+      _keepAliveActive = false;
+      _lastKeepAliveSignature = '';
+      _lastKeepAliveUpdateAt = null;
+      unawaited(keepAlive.stopKeepAlive());
+    }
+  }
+
+  (String, String) _buildCompletionNotificationText(BackgroundTask task) {
+    final typeLabel = switch (task.type) {
+      TaskType.generation => '文书生成',
+      TaskType.asr => '语音转写',
+      TaskType.ocr => '图像识别',
+      TaskType.document => '文件解析',
+    };
+    final statusLabel = switch (task.status) {
+      TaskStatus.success => '已完成',
+      TaskStatus.partial => '部分完成',
+      TaskStatus.failed => '执行失败',
+      _ => '已结束',
+    };
+    final title = '$typeLabel$statusLabel';
+    final detail = task.status == TaskStatus.failed
+        ? (task.error?.split('\n').first ?? task.stageDescription)
+        : task.title;
+    final body = task.patientName.isNotEmpty && task.patientName != '会话'
+        ? '${task.patientName} · $detail'
+        : detail;
+    return (title, body);
+  }
 
   List<BackgroundTask> get allTasks => List.unmodifiable(_tasks);
   List<BackgroundTask> get tasks => List.unmodifiable(_tasks);
@@ -178,6 +309,7 @@ class TaskCenter extends ChangeNotifier {
     if (!task.cancelToken.isCancelled) {
       task.cancelToken.cancel('用户在任务中心主动取消');
     }
+    task.freezeDuration();
     task.status = TaskStatus.cancelled;
     task.error = '已取消';
     notifyListeners();
@@ -195,6 +327,10 @@ class TaskCenter extends ChangeNotifier {
 
   @override
   void dispose() {
+    if (_keepAliveActive) {
+      _keepAliveActive = false;
+      unawaited(BackgroundKeepAliveService.instance.stopKeepAlive());
+    }
     for (final task in _tasks) {
       task.streamNotifier.dispose();
     }
@@ -330,6 +466,7 @@ class TaskCenter extends ChangeNotifier {
         modelOverride: '手动模式 (外部AI)',
       );
       task.resultMessageId = msgId;
+      task.freezeDuration();
       task.status = TaskStatus.success;
       task.stageDescription = '已完成手动模式生成并入库';
       notifyListeners();
@@ -389,7 +526,13 @@ class TaskCenter extends ChangeNotifier {
       );
 
       stopwatch.stop();
-      task.durationMs = stopwatch.elapsedMilliseconds;
+      final wallElapsed =
+          DateTime.now().difference(task.createdAt).inMilliseconds;
+      task.durationMs = wallElapsed > 0
+          ? wallElapsed
+          : (stopwatch.elapsedMilliseconds > 0
+              ? stopwatch.elapsedMilliseconds
+              : 1);
       task.generationResult = result;
 
       if (task.cancelToken.isCancelled) {
@@ -416,7 +559,13 @@ class TaskCenter extends ChangeNotifier {
       }
     } catch (e) {
       stopwatch.stop();
-      task.durationMs = stopwatch.elapsedMilliseconds;
+      final wallElapsed =
+          DateTime.now().difference(task.createdAt).inMilliseconds;
+      task.durationMs = wallElapsed > 0
+          ? wallElapsed
+          : (stopwatch.elapsedMilliseconds > 0
+              ? stopwatch.elapsedMilliseconds
+              : 1);
       task.status = TaskStatus.failed;
       task.error = e.toString();
       task.stageDescription = '异常退出: $e';

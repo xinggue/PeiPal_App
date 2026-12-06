@@ -11,6 +11,7 @@ import 'api/document_parser_api.dart';
 import 'api/document_parser_config_store.dart';
 import 'media/document_parser_service.dart';
 import 'processing_service.dart';
+import 'task/app_lifecycle_gate.dart';
 import 'task/task_center.dart';
 
 class DocumentProcessingService extends StateNotifier<int> {
@@ -212,18 +213,44 @@ class DocumentProcessingService extends StateNotifier<int> {
             await DocumentParserService.parseFileText(path),
           );
         }
-        return api.parse(
-          config!,
-          path,
-          cancelToken: token,
-          remoteTaskId: remoteTaskId,
-          onTaskCreated: (id) async {
-            info = info.copyWith(remoteTaskId: id);
-            if (!await write(info)) token.cancel('文件消息已删除');
-            task!.stageDescription = '正在解析文件';
-            if (mounted) tasks.notifyTaskUpdated();
-          },
-        );
+        int bgResumeCount = 0;
+        const maxBgResumes = 3;
+        while (true) {
+          if (token.isCancelled) throw token.cancelError!;
+          final requestStartGen = AppLifecycleGate.instance.backgroundGeneration;
+          try {
+            return await api.parse(
+              config!,
+              path,
+              cancelToken: token,
+              remoteTaskId: info.remoteTaskId ?? remoteTaskId,
+              onTaskCreated: (id) async {
+                info = info.copyWith(remoteTaskId: id);
+                if (!await write(info)) token.cancel('文件消息已删除');
+                task!.stageDescription = '正在解析文件';
+                if (mounted) tasks.notifyTaskUpdated();
+              },
+            );
+          } catch (e) {
+            if (!token.isCancelled &&
+                AppLifecycleGate.instance
+                    .shouldAutoResume(e, requestStartGen) &&
+                bgResumeCount < maxBgResumes) {
+              bgResumeCount++;
+              task!.stageDescription = '切回应用后自动继续...';
+              if (mounted) tasks.notifyTaskUpdated();
+              await AppLifecycleGate.instance
+                  .waitUntilForeground(cancelToken: token);
+              task.stageDescription = info.remoteTaskId != null
+                  ? '已回到前台，正在查询解析结果...'
+                  : '已回到前台，正在重新上传...';
+              if (mounted) tasks.notifyTaskUpdated();
+              await Future<void>.delayed(const Duration(milliseconds: 350));
+              continue;
+            }
+            rethrow;
+          }
+        }
       });
       if (token.isCancelled) throw token.cancelError!;
       if (result.text.trim().isEmpty) throw const FormatException('未提取到可用文字');
@@ -265,6 +292,9 @@ class DocumentProcessingService extends StateNotifier<int> {
       if (task?.isRunning == true) {
         task!.status = TaskStatus.cancelled;
         task.stageDescription = '文件消息已删除';
+      }
+      if (task != null && !task.isRunning) {
+        task.freezeDuration();
       }
       if (mounted) tasks.notifyTaskUpdated();
     }

@@ -16,6 +16,7 @@
 		B2C3D4E51ED2DC5600515812 /* ConfigFileExportPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C3D4E41ED2DC5600515812 /* ConfigFileExportPlugin.swift */; };
 		C3D4E5F61ED2DC5600515813 /* StorefrontPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3D4E5F51ED2DC5600515813 /* StorefrontPlugin.swift */; };
 		D4E5F6A71ED2DC5600515814 /* AppleSpeechAsrPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4E5F6A61ED2DC5600515814 /* AppleSpeechAsrPlugin.swift */; };
+		E5F6A7B91ED2DC5600515815 /* BackgroundKeepAlivePlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5F6A7B81ED2DC5600515815 /* BackgroundKeepAlivePlugin.swift */; };
 		7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */; };
 		78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */ = {isa = PBXBuildFile; productRef = 78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */; };
 		793D0E7BD1017BF7CCC61910 /* Pods_Runner.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = FC399A4DC2EA14C98E4DD689 /* Pods_Runner.framework */; };
@@ -63,6 +64,7 @@
 		B2C3D4E41ED2DC5600515812 /* ConfigFileExportPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConfigFileExportPlugin.swift; sourceTree = "<group>"; };
 		C3D4E5F51ED2DC5600515813 /* StorefrontPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorefrontPlugin.swift; sourceTree = "<group>"; };
 		D4E5F6A61ED2DC5600515814 /* AppleSpeechAsrPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleSpeechAsrPlugin.swift; sourceTree = "<group>"; };
+		E5F6A7B81ED2DC5600515815 /* BackgroundKeepAlivePlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundKeepAlivePlugin.swift; sourceTree = "<group>"; };
 		7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneDelegate.swift; sourceTree = "<group>"; };
 		78E0A7A72DC9AD7400C4905E /* FlutterGeneratedPluginSwiftPackage */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = FlutterGeneratedPluginSwiftPackage; path = Flutter/ephemeral/Packages/FlutterGeneratedPluginSwiftPackage; sourceTree = "<group>"; };
 		7AFA3C8E1D35360C0083082E /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Release.xcconfig; path = Flutter/Release.xcconfig; sourceTree = "<group>"; };
@@ -164,6 +166,7 @@
 				B2C3D4E41ED2DC5600515812 /* ConfigFileExportPlugin.swift */,
 				C3D4E5F51ED2DC5600515813 /* StorefrontPlugin.swift */,
 				D4E5F6A61ED2DC5600515814 /* AppleSpeechAsrPlugin.swift */,
+				E5F6A7B81ED2DC5600515815 /* BackgroundKeepAlivePlugin.swift */,
 				7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */,
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
 			);
@@ -407,6 +410,7 @@
 				B2C3D4E51ED2DC5600515812 /* ConfigFileExportPlugin.swift in Sources */,
 				C3D4E5F61ED2DC5600515813 /* StorefrontPlugin.swift in Sources */,
 				D4E5F6A71ED2DC5600515814 /* AppleSpeechAsrPlugin.swift in Sources */,
+				E5F6A7B91ED2DC5600515815 /* BackgroundKeepAlivePlugin.swift in Sources */,
 				1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */,
 				7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */,
 			);

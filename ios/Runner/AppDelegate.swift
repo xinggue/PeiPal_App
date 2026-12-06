@@ -24,5 +24,8 @@ import UIKit
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "AppleSpeechAsrPlugin") {
       registerAppleSpeechAsr(with: registrar)
     }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "BackgroundKeepAlivePlugin") {
+      registerBackgroundKeepAlive(with: registrar)
+    }
   }
 }

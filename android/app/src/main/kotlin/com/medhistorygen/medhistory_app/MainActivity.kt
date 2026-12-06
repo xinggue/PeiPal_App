@@ -1,13 +1,21 @@
 package com.medhistorygen.medhistory_app
 
+import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.PowerManager
 import android.provider.MediaStore
+import android.provider.Settings
+import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -17,10 +25,13 @@ import java.util.UUID
 
 class MainActivity : FlutterActivity() {
     private val channelName = "com.xinggue.docmasterPei/config_file"
+    private val backgroundChannelName = "com.xinggue.docmasterPei/background_task"
     private var pendingSaveContent: String? = null
     private var pendingSaveSourcePath: String? = null
     private var pendingSaveResult: MethodChannel.Result? = null
+    private var pendingNotificationPermResult: MethodChannel.Result? = null
     private val createDocRequestCode = 9401
+    private val notificationPermRequestCode = 9402
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -114,6 +125,163 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, backgroundChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "startKeepAlive", "updateKeepAlive" -> {
+                        val title = call.argument<String>("title") ?: "正在执行后台任务"
+                        val body = call.argument<String>("body") ?: "请保持网络连接"
+                        val action = if (call.method == "startKeepAlive") {
+                            TaskKeepAliveService.ACTION_START
+                        } else {
+                            TaskKeepAliveService.ACTION_UPDATE
+                        }
+                        val intent = Intent(this, TaskKeepAliveService::class.java).apply {
+                            this.action = action
+                            putExtra(TaskKeepAliveService.EXTRA_TITLE, title)
+                            putExtra(TaskKeepAliveService.EXTRA_BODY, body)
+                        }
+                        try {
+                            ContextCompat.startForegroundService(this, intent)
+                            result.success(true)
+                        } catch (_: Exception) {
+                            // Android 12+ 在后台尝试首次拉起前台服务可能被系统拒绝，安全降级不崩溃
+                            result.success(false)
+                        }
+                    }
+                    "stopKeepAlive" -> {
+                        try {
+                            stopService(Intent(this, TaskKeepAliveService::class.java))
+                        } catch (_: Exception) {
+                            // ignore
+                        }
+                        result.success(true)
+                    }
+                    "showCompletionNotification" -> {
+                        val id = call.argument<Int>("id") ?: 41002
+                        val title = call.argument<String>("title") ?: "任务已完成"
+                        val body = call.argument<String>("body") ?: ""
+                        TaskKeepAliveService.showCompletionNotification(this, id, title, body)
+                        result.success(true)
+                    }
+                    "getPermissionStatus" -> {
+                        val notificationsEnabled = isNotificationsAllowed()
+                        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                        val batteryIgnored = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && pm != null) {
+                            pm.isIgnoringBatteryOptimizations(packageName)
+                        } else {
+                            true
+                        }
+                        result.success(
+                            mapOf(
+                                "notificationsEnabled" to notificationsEnabled,
+                                "batteryOptimizationIgnored" to batteryIgnored,
+                                "supportsBatteryOptimization" to (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M),
+                            ),
+                        )
+                    }
+                    "requestNotificationPermission" -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            val granted = ContextCompat.checkSelfPermission(
+                                this,
+                                Manifest.permission.POST_NOTIFICATIONS,
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (granted) {
+                                result.success(isNotificationsAllowed())
+                            } else {
+                                pendingNotificationPermResult?.success(false)
+                                pendingNotificationPermResult = result
+                                ActivityCompat.requestPermissions(
+                                    this,
+                                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                    notificationPermRequestCode,
+                                )
+                            }
+                        } else {
+                            result.success(isNotificationsAllowed())
+                        }
+                    }
+                    "openNotificationSettings" -> {
+                        openAppNotificationSettings()
+                        result.success(true)
+                    }
+                    "requestIgnoreBatteryOptimizations" -> {
+                        requestBatteryOptimizationExemption()
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun isNotificationsAllowed(): Boolean {
+        val systemEnabled = NotificationManagerCompat.from(this).areNotificationsEnabled()
+        if (!systemEnabled) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+        return true
+    }
+
+    private fun openAppNotificationSettings() {
+        try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                }
+            } else {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", packageName, null)
+                }
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.fromParts("package", packageName, null)
+                    },
+                )
+            } catch (_: Exception) {
+                // ignore
+            }
+        }
+    }
+
+    private fun requestBatteryOptimizationExemption() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        try {
+            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (_: Exception) {
+                openAppNotificationSettings()
+            }
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == notificationPermRequestCode) {
+            val res = pendingNotificationPermResult
+            pendingNotificationPermResult = null
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED &&
+                NotificationManagerCompat.from(this).areNotificationsEnabled()
+            res?.success(granted)
+        }
     }
 
     private fun prepareShareFile(rawName: String): File {

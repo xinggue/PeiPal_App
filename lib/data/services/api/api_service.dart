@@ -10,6 +10,7 @@ import '../media/apple_speech_asr.dart';
 import '../media/apple_vision_ocr.dart';
 import '../media/ocr_image_optimizer.dart';
 import '../media/paddle_local_ocr.dart';
+import '../task/app_lifecycle_gate.dart';
 
 class ApiService {
   LlmConfig _llmConfig = const LlmConfig();
@@ -480,11 +481,14 @@ class ApiService {
       // 节流发车：每次请求前保证距离上一次至少 2000ms
       await _paceOcrDispatch();
 
-      // 单页执行与 1 次抖动重试
+      // 单页执行与 1 次抖动重试（切后台连接中断时等待回到前台自动续跑当前页）
       String? pageText;
       String? lastError;
+      int bgResumeCount = 0;
+      const maxBgResumes = 3;
 
       for (int attempt = 0; attempt < 2; attempt++) {
+        final requestStartGen = AppLifecycleGate.instance.backgroundGeneration;
         try {
           if (attempt > 0) {
             // 重试前稍作退避
@@ -503,8 +507,32 @@ class ApiService {
             // 鉴权失败不重试，直接抛出
             rethrow;
           }
+          if (AppLifecycleGate.instance.shouldAutoResume(e, requestStartGen) &&
+              bgResumeCount < maxBgResumes) {
+            bgResumeCount++;
+            attempt--;
+            AppLogService.instance.info(
+              'OCR',
+              '第 ${i + 1}/$total 页后台连接中断，等待回到前台自动续跑 resume=$bgResumeCount',
+            );
+            await AppLifecycleGate.instance.waitUntilForeground();
+            await Future<void>.delayed(const Duration(milliseconds: 350));
+            continue;
+          }
           lastError = code != null ? 'HTTP $code' : (e.message ?? '网络异常');
         } catch (e) {
+          if (AppLifecycleGate.instance.shouldAutoResume(e, requestStartGen) &&
+              bgResumeCount < maxBgResumes) {
+            bgResumeCount++;
+            attempt--;
+            AppLogService.instance.info(
+              'OCR',
+              '第 ${i + 1}/$total 页后台连接中断，等待回到前台自动续跑 resume=$bgResumeCount',
+            );
+            await AppLifecycleGate.instance.waitUntilForeground();
+            await Future<void>.delayed(const Duration(milliseconds: 350));
+            continue;
+          }
           lastError = e.toString();
         }
       }

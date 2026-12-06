@@ -12,10 +12,12 @@ import 'data/services/ble/character_sanitizer.dart';
 import 'data/services/compliance/storefront_compliance.dart';
 import 'data/services/logging/app_log_service.dart';
 import 'data/services/media/ocr_image_optimizer.dart';
+import 'data/services/task/app_lifecycle_gate.dart';
 import 'presentation/pages/onboarding/onboarding_flow.dart';
 import 'presentation/widgets/ble/draggable_typing_overlay.dart';
 import 'presentation/widgets/common/root_overlay_host.dart';
 import 'providers/asr_providers_provider.dart';
+import 'providers/background_task_settings_provider.dart';
 import 'providers/llm_providers_provider.dart';
 import 'providers/ocr_providers_provider.dart';
 import 'providers/document_parser_provider.dart';
@@ -115,6 +117,7 @@ class _DocMasterPeiAppState extends ConsumerState<DocMasterPeiApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    AppLifecycleGate.instance.updateLifecycleState(state);
     if (state == AppLifecycleState.resumed && !kIsWeb && Platform.isIOS) {
       unawaited(ref.read(storefrontComplianceProvider.notifier).refresh());
     }
@@ -137,6 +140,7 @@ class _DocMasterPeiAppState extends ConsumerState<DocMasterPeiApp>
     ref.read(bleConfigProvider);
     ref.read(charReplacementRulesProvider);
     ref.read(floatingOverlayEnabledProvider);
+    ref.read(backgroundTaskSettingsProvider);
     ref.read(activeTimingControllerProvider);
 
     final onboardingDone = ref.watch(onboardingCompletedProvider);

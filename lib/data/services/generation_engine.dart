@@ -12,6 +12,7 @@ import '../../domain/models/template.dart';
 import 'api/api_service.dart';
 import 'api/llm_prompt_config.dart';
 import 'generation/pipeline_executor.dart';
+import 'task/app_lifecycle_gate.dart';
 
 /// Generation Engine A (domain-agnostic).
 /// Fully decoupled: accepts structured-document inputs via [GenerationPlan],
@@ -25,7 +26,12 @@ class GenerationEngine {
   GenerationEngine(
     ApiService api, {
     Future<void> Function(Duration)? sleepOverride,
-  }) : _executor = PipelineExecutor(api, sleepOverride: sleepOverride);
+    AppLifecycleGate? lifecycleGate,
+  }) : _executor = PipelineExecutor(
+          api,
+          sleepOverride: sleepOverride,
+          lifecycleGate: lifecycleGate,
+        );
 
   /// 预规划阶段列表（供 UI 提前画出阶段列表、计算总批次数）。
   List<BatchStepPlan> planStages(GenerationPlan plan) =>

@@ -32,7 +32,6 @@ class _GenerationRunPageState extends ConsumerState<GenerationRunPage> {
   late List<BatchStepPlan> _stages;
   late String _taskId;
   Timer? _ticker;
-  int _elapsedSeconds = 0;
   bool _hasPopped = false;
   bool _isRetrying = false;
 
@@ -65,9 +64,13 @@ class _GenerationRunPageState extends ConsumerState<GenerationRunPage> {
   }
 
   void _startTimer() {
-    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) {
-        setState(() => _elapsedSeconds++);
+    // 与后台任务中心共用 BackgroundTask.effectiveDurationMs，500ms 刷新一次显示；
+    // 任务结束后不再刷新，避免重进页面从 0 开始计或结束后继续跳表。
+    _ticker = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (!mounted) return;
+      final task = ref.read(taskCenterProvider).getTask(_taskId);
+      if (task != null && task.isRunning) {
+        setState(() {});
       }
     });
   }
@@ -95,7 +98,6 @@ class _GenerationRunPageState extends ConsumerState<GenerationRunPage> {
     setState(() {
       _taskId = newTaskId;
       _isRetrying = false;
-      _elapsedSeconds = 0;
     });
 
     showAppToast(context, '已重新启动生成任务');
@@ -123,7 +125,7 @@ class _GenerationRunPageState extends ConsumerState<GenerationRunPage> {
       templateName: widget.plan.template.name,
       model: ref.read(llmConfigProvider).model,
       status: result.isSuccess ? 'success' : 'partial',
-      totalDurationMs: task.durationMs,
+      totalDurationMs: task.effectiveDurationMs,
       stages: result.stageLogs,
       issues: result.issues,
       errorMessage: result.errorMessage,
@@ -208,7 +210,7 @@ class _GenerationRunPageState extends ConsumerState<GenerationRunPage> {
                           style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
                         ),
                         Text(
-                          '会话: ${widget.plan.patient.name} · 共 ${_stages.length} 个阶段 · 耗时 ${_elapsedSeconds}s',
+                          '会话: ${widget.plan.patient.name} · 共 ${_stages.length} 个阶段 · 耗时 ${((task?.effectiveDurationMs ?? 0) / 1000).toStringAsFixed(1)}s',
                           style: const TextStyle(fontSize: 11, color: Colors.grey),
                         ),
                       ],

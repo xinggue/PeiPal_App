@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../data/services/task/background_keep_alive_service.dart';
 import '../../../providers/asr_providers_provider.dart';
+import '../../../providers/background_task_settings_provider.dart';
 import '../../../providers/document_parser_provider.dart';
 import '../../../providers/llm_providers_provider.dart';
 import '../../../providers/ocr_providers_provider.dart';
@@ -120,6 +122,36 @@ class SettingsPage extends ConsumerWidget {
               ),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => context.push('/settings/quick-generation'),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.notifications_none_rounded),
+              title: const Text('通知与后台运行', style: _title),
+              subtitle: Consumer(
+                builder: (ctx, ref, _) {
+                  if (!BackgroundKeepAliveService.instance.isSupportedPlatform) {
+                    return const _InlineCodeRow(
+                      badges: [_InlineCodeSpec('桌面端常驻', muted: true)],
+                    );
+                  }
+                  final bg = ref.watch(backgroundTaskSettingsProvider);
+                  final badges = <_InlineCodeSpec>[
+                    if (bg.keepAliveEnabled)
+                      const _InlineCodeSpec('后台保活', highlighted: true),
+                    if (bg.completionNotificationEnabled)
+                      const _InlineCodeSpec('完成提醒'),
+                    if (bg.autoResumeOnForeground)
+                      const _InlineCodeSpec('断点续跑'),
+                  ];
+                  return _InlineCodeRow(
+                    badges: badges.isNotEmpty
+                        ? badges
+                        : const [_InlineCodeSpec('未开启', muted: true)],
+                  );
+                },
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => context.push('/settings/notifications'),
             ),
           ]),
           _groupLabel(context, isAiRestricted ? '识别与提示词' : '人工智能'),

@@ -7,6 +7,7 @@ import '../../domain/models/message.dart';
 import '../repositories/message_repository.dart';
 import 'api/api_service.dart';
 import 'logging/app_log_service.dart';
+import 'task/app_lifecycle_gate.dart';
 import 'task/task_center.dart';
 
 /// 异步并发控制器：限制同时发往云端接口的最大请求数，防止突发多图请求触发第三方限流或封禁
@@ -139,6 +140,13 @@ class ProcessingService extends StateNotifier<int> {
       return _callWithErrorHandling(
         () => _api.transcribeAudio(filePath),
         service: 'ASR',
+        onStatus: (desc) {
+          if (bgTask != null && _taskCenter != null) {
+            bgTask.stageDescription = desc;
+            _taskCenter.notifyTaskUpdated();
+          }
+        },
+        resumingStatus: '已回到前台，正在继续语音转写...',
       );
     });
     stopwatch.stop();
@@ -147,7 +155,13 @@ class ProcessingService extends StateNotifier<int> {
     state++;
 
     if (bgTask != null && _taskCenter != null) {
-      bgTask.durationMs = stopwatch.elapsedMilliseconds;
+      final wallElapsed =
+          DateTime.now().difference(bgTask.createdAt).inMilliseconds;
+      bgTask.durationMs = wallElapsed > 0
+          ? wallElapsed
+          : (stopwatch.elapsedMilliseconds > 0
+              ? stopwatch.elapsedMilliseconds
+              : 1);
       if (isFailureText(resultText)) {
         bgTask.status = TaskStatus.failed;
         bgTask.error = resultText;
@@ -217,6 +231,13 @@ class ProcessingService extends StateNotifier<int> {
       return _callWithErrorHandling(
         () => _api.extractTextFromImages(filePaths),
         service: 'OCR',
+        onStatus: (desc) {
+          if (bgTask != null && _taskCenter != null) {
+            bgTask.stageDescription = desc;
+            _taskCenter.notifyTaskUpdated();
+          }
+        },
+        resumingStatus: '已回到前台，正在继续识别图片...',
       );
     });
     stopwatch.stop();
@@ -229,7 +250,13 @@ class ProcessingService extends StateNotifier<int> {
     state++;
 
     if (bgTask != null && _taskCenter != null) {
-      bgTask.durationMs = stopwatch.elapsedMilliseconds;
+      final wallElapsed =
+          DateTime.now().difference(bgTask.createdAt).inMilliseconds;
+      bgTask.durationMs = wallElapsed > 0
+          ? wallElapsed
+          : (stopwatch.elapsedMilliseconds > 0
+              ? stopwatch.elapsedMilliseconds
+              : 1);
       if (isFailureText(resultText)) {
         bgTask.status = TaskStatus.failed;
         bgTask.error = resultText;
@@ -257,25 +284,49 @@ class ProcessingService extends StateNotifier<int> {
   Future<String> _callWithErrorHandling(
     Future<String> Function() apiCall, {
     required String service,
+    void Function(String status)? onStatus,
+    String resumingStatus = '已回到前台，正在继续...',
   }) async {
-    try {
-      return await apiCall();
-    } on DioException catch (e) {
-      final code = e.response?.statusCode;
-      if (e.type == DioExceptionType.connectionTimeout ||
-          e.type == DioExceptionType.receiveTimeout) {
-        AppLogService.instance.warn(service, '请求超时 type=${e.type.name}');
-        return '$service超时\n服务器未在预期时间内响应';
+    int bgResumeCount = 0;
+    const maxBgResumes = 3;
+
+    while (true) {
+      final requestStartGen = AppLifecycleGate.instance.backgroundGeneration;
+      try {
+        return await apiCall();
+      } catch (e, st) {
+        if (AppLifecycleGate.instance.shouldAutoResume(e, requestStartGen) &&
+            bgResumeCount < maxBgResumes) {
+          bgResumeCount++;
+          AppLogService.instance.info(
+            service,
+            '后台连接中断，等待切回前台自动续跑 resume=$bgResumeCount',
+          );
+          onStatus?.call('切回应用后自动继续...');
+          await AppLifecycleGate.instance.waitUntilForeground();
+          onStatus?.call(resumingStatus);
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+          continue;
+        }
+
+        if (e is DioException) {
+          final code = e.response?.statusCode;
+          if (e.type == DioExceptionType.connectionTimeout ||
+              e.type == DioExceptionType.receiveTimeout) {
+            AppLogService.instance.warn(service, '请求超时 type=${e.type.name}');
+            return '$service超时\n服务器未在预期时间内响应';
+          }
+          if (e.type == DioExceptionType.connectionError) {
+            AppLogService.instance.warn(service, '网络连接失败');
+            return '$service失败\n无法连接到服务器\n请检查网络和接口地址';
+          }
+          AppLogService.instance
+              .warn(service, '请求失败 status=$code type=${e.type.name}');
+          return '$service失败\n${code != null ? "HTTP $code" : "网络错误"}\n${e.message ?? ''}';
+        }
+        AppLogService.instance.error(service, '处理异常', e, st);
+        return '$service失败\n$e';
       }
-      if (e.type == DioExceptionType.connectionError) {
-        AppLogService.instance.warn(service, '网络连接失败');
-        return '$service失败\n无法连接到服务器\n请检查网络和接口地址';
-      }
-      AppLogService.instance.warn(service, '请求失败 status=$code type=${e.type.name}');
-      return '$service失败\n${code != null ? "HTTP $code" : "网络错误"}\n${e.message ?? ''}';
-    } catch (e, st) {
-      AppLogService.instance.error(service, '处理异常', e, st);
-      return '$service失败\n$e';
     }
   }
 }

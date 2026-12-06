@@ -8,6 +8,7 @@ import '../../../domain/models/pipeline_graph.dart';
 import '../../../domain/models/template.dart';
 import '../api/api_service.dart';
 import '../logging/app_log_service.dart';
+import '../task/app_lifecycle_gate.dart';
 import 'llm_error_mapper.dart';
 import 'output_sanitizer.dart';
 import 'output_schema_builder.dart';
@@ -88,11 +89,13 @@ class StageProgressEvent {
 class PipelineExecutor {
   final ApiService _api;
   final Future<void> Function(Duration)? _sleepOverride;
+  final AppLifecycleGate _lifecycleGate;
 
   PipelineExecutor(
     this._api, {
     this._sleepOverride,
-  });
+    AppLifecycleGate? lifecycleGate,
+  }) : _lifecycleGate = lifecycleGate ?? AppLifecycleGate.instance;
 
   Future<void> _sleep(Duration d) =>
       _sleepOverride != null ? _sleepOverride(d) : Future.delayed(d);
@@ -377,6 +380,8 @@ class PipelineExecutor {
       int attempt = 0;
       int formatErrorCount = 0;
       int networkErrorCount = 0;
+      int backgroundResumeCount = 0;
+      const maxBackgroundResumes = 5;
 
       final stageStopwatch = Stopwatch()..start();
 
@@ -387,6 +392,7 @@ class PipelineExecutor {
         }
 
         attempt++;
+        final requestStartGen = _lifecycleGate.backgroundGeneration;
         final isFormatRetry = formatErrorCount > 0;
         final userPromptToSend = isFormatRetry
             ? '${compiledPrompt.userPrompt}\n\n[重要提醒：上次返回内容未能成功提取出指定的字段 JSON，请务必只输出严格的纯 JSON 对象，格式为 {"字段key": "值"}]'
@@ -429,6 +435,46 @@ class PipelineExecutor {
           if (cancelToken?.isCancelled == true) {
             stageError = '用户取消';
             break;
+          }
+
+          if (_lifecycleGate.shouldAutoResume(e, requestStartGen) &&
+              backgroundResumeCount < maxBackgroundResumes) {
+            backgroundResumeCount++;
+            attempt--; // 系统切后台掐断连接，不消耗正常重试次数
+            AppLogService.instance.info(
+              'Pipeline',
+              '后台连接中断，等待切回前台自动续跑 stage=$stageIndex/$totalStages resume=$backgroundResumeCount',
+            );
+            onEvent?.call(StageProgressEvent(
+              stageIndex: stageIndex,
+              totalStages: totalStages,
+              stageTitle: batch.title,
+              status: StageExecutionStatus.retrying,
+              attempt: attempt + 1,
+              message: '切回应用后自动继续...',
+            ));
+            try {
+              await _lifecycleGate.waitUntilForeground(
+                cancelToken: cancelToken,
+              );
+            } catch (_) {
+              stageError = '用户取消';
+              break;
+            }
+            if (cancelToken?.isCancelled == true) {
+              stageError = '用户取消';
+              break;
+            }
+            onEvent?.call(StageProgressEvent(
+              stageIndex: stageIndex,
+              totalStages: totalStages,
+              stageTitle: batch.title,
+              status: StageExecutionStatus.running,
+              attempt: attempt + 1,
+              message: '已回到前台，正在继续生成...',
+            ));
+            await _sleep(const Duration(milliseconds: 350));
+            continue;
           }
 
           stageError = LlmErrorMapper.describe(e);
