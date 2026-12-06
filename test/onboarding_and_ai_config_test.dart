@@ -632,4 +632,83 @@ void main() {
       expect(recreated, isNotNull);
     },
   );
+
+  testWidgets(
+    'OnboardingFlow opens API key guides from AI prompt and advances to tutorial step after configuring',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      FlutterSecureStorage.setMockInitialValues({});
+      final settings = MockSettingsRepo();
+      final dio = _mockVerifyDio(accept: true);
+      addTearDown(dio.close);
+
+      final container = ProviderContainer(
+        overrides: [
+          secureStorageProvider.overrideWithValue(
+            const FlutterSecureStorage(),
+          ),
+          settingsRepositoryProvider.overrideWithValue(settings),
+          apiKeyGuideDioProvider.overrideWithValue(dio),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: OnboardingFlow()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Page 0 -> Page 1 -> Page 2
+      await tester.tap(find.byType(Checkbox).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('开始'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('下一步'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('已经有 API Key 了吗？'), findsOneWidget);
+      expect(find.text('还没有，查看获取教程'), findsOneWidget);
+
+      // 进入教程选择页并选择智谱
+      await tester.tap(find.text('还没有，查看获取教程'));
+      await tester.pumpAndSettle();
+      expect(find.text('获取 API Key'), findsOneWidget);
+
+      await tester.tap(find.text('智谱'));
+      await tester.pumpAndSettle();
+      expect(find.text('获取智谱 API Key'), findsOneWidget);
+
+      // 滚到底部输入 Key 并验证
+      await tester.scrollUntilVisible(
+        find.text('验证并一键配置'),
+        400,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.enterText(find.byType(TextField), 'test-zhipu-guide-key');
+      await tester.tap(find.text('验证并一键配置'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('继续下一步'), findsOneWidget);
+      expect(find.text('回到文书生成页面'), findsNothing);
+
+      // 点击继续下一步，自动返回引导页并衔接至「要不要花一分钟学一下？」
+      await tester.tap(find.text('继续下一步'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('要不要花一分钟学一下？'), findsOneWidget);
+      expect(container.read(llmProvidersProvider).activeProvider?.id, 'zhipu');
+      expect(
+        container.read(llmProvidersProvider).activeProvider?.apiKey,
+        'test-zhipu-guide-key',
+      );
+      await tester.pump(const Duration(seconds: 3));
+    },
+  );
 }

@@ -33,8 +33,13 @@ class _GuideStep {
 
 class ApiKeyGuidePage extends ConsumerStatefulWidget {
   final ApiKeyGuideProvider provider;
+  final bool fromOnboarding;
 
-  const ApiKeyGuidePage({super.key, required this.provider});
+  const ApiKeyGuidePage({
+    super.key,
+    required this.provider,
+    this.fromOnboarding = false,
+  });
 
   @override
   ConsumerState<ApiKeyGuidePage> createState() => _ApiKeyGuidePageState();
@@ -182,6 +187,10 @@ class _ApiKeyGuidePageState extends ConsumerState<ApiKeyGuidePage> {
   String? _verifyError;
 
   void _goToGeneration() {
+    if (widget.fromOnboarding) {
+      Navigator.of(context).pop(true);
+      return;
+    }
     context.go('/patients');
     context.push('/patients/${SampleDataService.samplePatientId}/chat');
   }
@@ -311,7 +320,7 @@ class _ApiKeyGuidePageState extends ConsumerState<ApiKeyGuidePage> {
           provider: widget.provider,
           apiKey: apiKey,
           fromGuide: true,
-          ensureSampleAndResetTutorial: true,
+          ensureSampleAndResetTutorial: !widget.fromOnboarding,
         );
 
     if (!mounted) return;
@@ -341,14 +350,21 @@ class _ApiKeyGuidePageState extends ConsumerState<ApiKeyGuidePage> {
       ref.watch(documentParserProvider).isLoading,
     ].any((loading) => loading);
 
-    return Scaffold(
-      appBar: AppBar(
-        title: FittedBox(
-          fit: BoxFit.scaleDown,
-          alignment: Alignment.centerLeft,
-          child: Text('获取$_providerName API Key', maxLines: 1),
+    return PopScope(
+      canPop: !(widget.fromOnboarding && _verified),
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && widget.fromOnboarding && _verified) {
+          Navigator.of(context).pop(true);
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text('获取$_providerName API Key', maxLines: 1),
+          ),
         ),
-      ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 40),
         children: [
@@ -656,6 +672,7 @@ class _ApiKeyGuidePageState extends ConsumerState<ApiKeyGuidePage> {
           ),
         ],
       ),
+      ),
     );
   }
 
@@ -709,9 +726,9 @@ class _ApiKeyGuidePageState extends ConsumerState<ApiKeyGuidePage> {
           child: FilledButton.icon(
             onPressed: _goToGeneration,
             icon: const Icon(Icons.arrow_forward_rounded, size: 18),
-            label: const Text(
-              '回到文书生成页面',
-              style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold),
+            label: Text(
+              widget.fromOnboarding ? '继续下一步' : '回到文书生成页面',
+              style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold),
             ),
             style: FilledButton.styleFrom(
               backgroundColor: Colors.teal,

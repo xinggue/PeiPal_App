@@ -17,6 +17,7 @@ import '../../../providers/providers.dart';
 import '../../../providers/storefront_compliance_provider.dart';
 import '../../../providers/tutorial_provider.dart';
 import '../../widgets/common/app_toast.dart';
+import '../settings/api_key_guides_page.dart';
 import '../settings/disclaimer_page.dart';
 
 /// 首次启动的四页引导：欢迎 -> 权限 -> 接入 AI -> 是否学习教程。
@@ -711,6 +712,17 @@ class _AiPromptPage extends StatelessWidget {
     }
   }
 
+  Future<void> _openGuides(BuildContext context) async {
+    final configured = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) => const ApiKeyGuidesPage(fromOnboarding: true),
+      ),
+    );
+    if (configured == true) {
+      onNext();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -743,7 +755,7 @@ class _AiPromptPage extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           Text(
-            '现在配好就可以直接启用 AI 能力；\n暂时没有也可以稍后配置，随时可在「设置」里补配。',
+            '现在配好就可以直接启用 AI 能力；\n暂时没有也可以查看获取教程，或稍后在「设置」里补配。',
             textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 14,
@@ -751,7 +763,7 @@ class _AiPromptPage extends StatelessWidget {
               color: colorScheme.onSurfaceVariant,
             ),
           ),
-          const SizedBox(height: 40),
+          const SizedBox(height: 36),
           SizedBox(
             width: double.infinity,
             height: 50,
@@ -765,6 +777,23 @@ class _AiPromptPage extends StatelessWidget {
               child: const Text(
                 '有，去配置',
                 style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            height: 50,
+            child: OutlinedButton(
+              onPressed: () => _openGuides(context),
+              style: OutlinedButton.styleFrom(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+              child: const Text(
+                '还没有，查看获取教程',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
               ),
             ),
           ),

@@ -1,8 +1,33 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import 'api_key_guide_page.dart';
+
 class ApiKeyGuidesPage extends StatelessWidget {
-  const ApiKeyGuidesPage({super.key});
+  final bool fromOnboarding;
+
+  const ApiKeyGuidesPage({super.key, this.fromOnboarding = false});
+
+  Future<void> _openGuide(
+    BuildContext context,
+    ApiKeyGuideProvider provider,
+  ) async {
+    if (!fromOnboarding) {
+      context.push('/settings/${provider.name}-key-guide');
+      return;
+    }
+    final configured = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
+        builder: (_) => ApiKeyGuidePage(
+          provider: provider,
+          fromOnboarding: true,
+        ),
+      ),
+    );
+    if (configured == true && context.mounted) {
+      Navigator.of(context).pop(true);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -17,7 +42,7 @@ class ApiKeyGuidesPage extends StatelessWidget {
             description: '价格亲民，响应快，适合日常使用。',
             accent: const Color(0xFF4D6BFE),
             tint: const Color(0xFFEDF2FF),
-            onTap: () => context.push('/settings/deepseek-key-guide'),
+            onTap: () => _openGuide(context, ApiKeyGuideProvider.deepseek),
           ),
           const SizedBox(height: 16),
           _ProviderGuideCard(
@@ -26,7 +51,7 @@ class ApiKeyGuidesPage extends StatelessWidget {
             description: '新用户有免费额度，适合先体验。',
             accent: const Color(0xFF67559B),
             tint: const Color(0xFFF3EFFA),
-            onTap: () => context.push('/settings/zhipu-key-guide'),
+            onTap: () => _openGuide(context, ApiKeyGuideProvider.zhipu),
           ),
         ],
       ),
