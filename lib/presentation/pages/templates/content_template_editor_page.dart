@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -15,6 +17,7 @@ import '../../../providers/storefront_compliance_provider.dart';
 import '../../widgets/common/catalog_mention_picker_overlay.dart';
 import '../../widgets/common/inline_diff_box.dart';
 import '../../widgets/common/mention_text_editing_controller.dart';
+import '../../widgets/common/unsaved_changes_guard.dart';
 import 'template_actions_sheet.dart';
 
 enum _SlotFilterMode { all, unfilled, changes }
@@ -131,13 +134,53 @@ class _ContentTemplateEditorPageState
 
   /// Full sample record pasted for AI import; persisted as `fullExample`.
   String? _pastedRecord;
+  String? _initialSnapshot;
+  bool _lastDirty = false;
 
   bool get _isEditing => widget.contentTemplateId != null;
+
+  String _computeSnapshot() {
+    final sortedKeys = _fieldCtrls.keys.toList()..sort();
+    final validKeys = _structure?.slots.map((s) => s.key).toSet() ?? const <String>{};
+    final staleKeys = (_existing?.slots.keys
+                .where((k) => !validKeys.contains(k))
+                .toList() ??
+            <String>[])
+      ..sort();
+    return jsonEncode({
+      'name': _nameCtrl.text,
+      'globalGuidance': _globalGuidanceCtrl.text,
+      'fullExample': _pastedRecord ?? _existing?.fullExample ?? '',
+      'fields': {
+        for (final k in sortedKeys)
+          k: [
+            _fieldCtrls[k]!.templateText.text,
+            _fieldCtrls[k]!.guidance.text,
+          ],
+      },
+      'staleKeys': staleKeys,
+    });
+  }
+
+  bool get _hasUnsavedChanges {
+    if (widget.isReadOnly || _structure == null || _initialSnapshot == null) {
+      return false;
+    }
+    return _computeSnapshot() != _initialSnapshot;
+  }
+
+  void _onMetaTextChanged() {
+    final dirty = _hasUnsavedChanges;
+    if (dirty != _lastDirty && mounted) {
+      _lastDirty = dirty;
+      setState(() {});
+    }
+  }
 
   @override
   void initState() {
     super.initState();
-    _nameCtrl = TextEditingController();
+    _nameCtrl = TextEditingController()..addListener(_onMetaTextChanged);
     _globalGuidanceCtrl = TextEditingController();
     Future.microtask(_load);
   }
@@ -174,6 +217,8 @@ class _ContentTemplateEditorPageState
         _structure = st;
         _existing = ct;
         _initSlotControllers(st, ct);
+        _initialSnapshot = _computeSnapshot();
+        _lastDirty = false;
       });
 
       if (!ref.read(isChinaAiRestrictedProvider) &&
@@ -236,6 +281,7 @@ class _ContentTemplateEditorPageState
 
   @override
   void dispose() {
+    _nameCtrl.removeListener(_onMetaTextChanged);
     _nameCtrl.dispose();
     _globalGuidanceCtrl.dispose();
     for (final c in _fieldCtrls.values) {
@@ -396,12 +442,12 @@ class _ContentTemplateEditorPageState
     return slots;
   }
 
-  Future<void> _save() async {
-    if (_isSaving || _structure == null) return;
+  Future<bool> _save({bool popOnSuccess = true}) async {
+    if (_isSaving || _structure == null) return false;
     final name = _nameCtrl.text.trim();
     if (name.isEmpty) {
       showAppToast(context, '请输入内容模板名称');
-      return;
+      return false;
     }
 
     setState(() => _isSaving = true);
@@ -427,7 +473,14 @@ class _ContentTemplateEditorPageState
       }
 
       ref.invalidate(contentTemplatesProvider(widget.structureTemplateId));
-      if (mounted) context.pop();
+      if (mounted) {
+        _initialSnapshot = _computeSnapshot();
+        _lastDirty = false;
+        if (popOnSuccess) {
+          context.pop();
+        }
+      }
+      return true;
     } finally {
       if (mounted) {
         setState(() => _isSaving = false);
@@ -745,7 +798,15 @@ class _ContentTemplateEditorPageState
 
     final globalDiff = _globalGuidanceDiff;
 
-    return Scaffold(
+    final dirty = _hasUnsavedChanges;
+    _lastDirty = dirty;
+
+    return UnsavedChangesGuard(
+      hasUnsavedChanges: dirty,
+      isBusy: _isSaving || _isAiBusy,
+      content: '当前内容模板修改尚未保存，离开将会丢失修改。',
+      onSave: () => _save(popOnSuccess: false),
+      child: Scaffold(
       appBar: AppBar(
         title: Text(titleText),
         actions: [
@@ -756,7 +817,7 @@ class _ContentTemplateEditorPageState
                 style: FilledButton.styleFrom(
                   visualDensity: VisualDensity.compact,
                 ),
-                onPressed: _isSaving ? null : _save,
+                onPressed: _isSaving ? null : () => _save(),
                 child: _isSaving
                     ? const SizedBox(
                         width: 15,
@@ -1220,6 +1281,7 @@ class _ContentTemplateEditorPageState
           else
             for (final slot in visibleSlots) _buildFieldCard(slot),
         ],
+      ),
       ),
     );
   }

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:peipal/presentation/widgets/common/app_toast.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,6 +8,7 @@ import '../../../domain/models/catalog_definition.dart';
 import '../../../domain/models/template.dart';
 import '../../../providers/providers.dart';
 import '../../widgets/common/control_key_pad.dart';
+import '../../widgets/common/unsaved_changes_guard.dart';
 
 /// 全屏 / 大卡片式字段编辑器（对齐内容模板风格，字段名称永久展示，整行自适应延展）
 class SlotEditorSheet extends StatefulWidget {
@@ -63,8 +66,31 @@ class _SlotEditorSheetState extends State<SlotEditorSheet> {
 
   bool _preKeyPadExpanded = false;
   bool _postKeyPadExpanded = false;
+  late final String _initialSnapshot;
+  bool _lastDirty = false;
 
   bool get _isEditing => widget.initialSlot != null;
+
+  String _computeSnapshot() => jsonEncode({
+        'name': _nameCtrl.text,
+        'dv': _dvCtrl.text,
+        'options': _optionsCtrl.text,
+        'pre': _preCtrl.text,
+        'post': _postCtrl.text,
+        'type': _type.name,
+        'cond': _cond?.toJson(),
+        'catalogType': _catalogType,
+      });
+
+  bool get _hasUnsavedChanges => _computeSnapshot() != _initialSnapshot;
+
+  void _onTextChanged() {
+    final dirty = _hasUnsavedChanges;
+    if (dirty != _lastDirty && mounted) {
+      _lastDirty = dirty;
+      setState(() {});
+    }
+  }
 
   List<TemplateSlot> get _conditionCandidateSlots {
     final seen = <String>{};
@@ -79,18 +105,27 @@ class _SlotEditorSheetState extends State<SlotEditorSheet> {
     final s = widget.initialSlot;
     // 统一以用户看到的 label 为主要展示名称；若无 label 则 fallback 到 key
     final initialName = (s != null && s.label.isNotEmpty) ? s.label : (s?.key ?? '');
-    _nameCtrl = TextEditingController(text: initialName);
-    _dvCtrl = TextEditingController(text: s?.defaultValue ?? '');
-    _optionsCtrl = TextEditingController(text: s?.options?.join('\n') ?? '');
-    _preCtrl = TextEditingController(text: s?.preKeys.join(', ') ?? '');
-    _postCtrl = TextEditingController(text: s?.postKeys.join(', ') ?? '');
+    _nameCtrl = TextEditingController(text: initialName)..addListener(_onTextChanged);
+    _dvCtrl = TextEditingController(text: s?.defaultValue ?? '')..addListener(_onTextChanged);
+    _optionsCtrl = TextEditingController(text: s?.options?.join('\n') ?? '')
+      ..addListener(_onTextChanged);
+    _preCtrl = TextEditingController(text: s?.preKeys.join(', ') ?? '')
+      ..addListener(_onTextChanged);
+    _postCtrl = TextEditingController(text: s?.postKeys.join(', ') ?? '')
+      ..addListener(_onTextChanged);
     _type = s?.type ?? SlotType.text;
     _cond = s?.condition;
     _catalogType = s?.catalogType;
+    _initialSnapshot = _computeSnapshot();
   }
 
   @override
   void dispose() {
+    _nameCtrl.removeListener(_onTextChanged);
+    _dvCtrl.removeListener(_onTextChanged);
+    _optionsCtrl.removeListener(_onTextChanged);
+    _preCtrl.removeListener(_onTextChanged);
+    _postCtrl.removeListener(_onTextChanged);
     _nameCtrl.dispose();
     _dvCtrl.dispose();
     _optionsCtrl.dispose();
@@ -99,18 +134,18 @@ class _SlotEditorSheetState extends State<SlotEditorSheet> {
     super.dispose();
   }
 
-  void _submit() {
+  bool _submit({bool popOnSuccess = true}) {
     final name = _nameCtrl.text.trim();
     if (name.isEmpty) {
       showAppToast(context, '字段名称不能为空');
-      return;
+      return false;
     }
 
     if (_cond != null) {
       final validKeys = _conditionCandidateSlots.map((s) => s.key).toSet();
       if (_cond!.field.isEmpty || !validKeys.contains(_cond!.field)) {
         showAppToast(context, '请选择有效的前置字段，或关闭显示条件');
-        return;
+        return false;
       }
     }
 
@@ -164,18 +199,28 @@ class _SlotEditorSheetState extends State<SlotEditorSheet> {
     );
 
     widget.onSave(updated);
-    Navigator.pop(context);
+    if (popOnSuccess) {
+      Navigator.pop(context);
+    }
+    return true;
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    final dirty = _hasUnsavedChanges;
+    _lastDirty = dirty;
+
+    return UnsavedChangesGuard(
+      hasUnsavedChanges: dirty,
+      content: '当前字段配置尚未保存，离开将会丢失修改。',
+      onSave: () async => _submit(popOnSuccess: false),
+      child: Scaffold(
       backgroundColor: Colors.transparent,
       appBar: AppBar(
         title: Text(_isEditing ? '配置字段属性' : '添加新字段'),
         leading: IconButton(
           icon: const Icon(Icons.close),
-          onPressed: () => Navigator.pop(context),
+          onPressed: () => Navigator.maybePop(context),
         ),
         actions: [
           TextButton(
@@ -479,6 +524,7 @@ class _SlotEditorSheetState extends State<SlotEditorSheet> {
             const SizedBox(height: 32),
           ],
         ),
+      ),
       ),
     );
   }

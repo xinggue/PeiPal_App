@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -5,6 +7,7 @@ import '../../../domain/models/typing_action_block.dart';
 import '../../../providers/providers.dart';
 import '../common/app_toast.dart';
 import '../common/control_key_pad.dart';
+import '../common/unsaved_changes_guard.dart';
 
 /// 完整时间线积木式快捷动作预设编辑器 (纯正输入流程时间线积木体验)
 class TypingPresetBlockEditorPage extends ConsumerStatefulWidget {
@@ -36,19 +39,56 @@ class _TypingPresetBlockEditorPageState
   late List<TypingActionBlock> _blocks;
   String? _selectedBlockId;
   final List<List<TypingActionBlock>> _history = [];
+  late String _initialSnapshot;
+  bool _lastDirty = false;
+  bool _isSaving = false;
+
+  static dynamic _stripIds(dynamic value) {
+    if (value is Map) {
+      return {
+        for (final entry in value.entries)
+          if (entry.key != 'id') entry.key: _stripIds(entry.value),
+      };
+    }
+    if (value is List) {
+      return value.map(_stripIds).toList();
+    }
+    return value;
+  }
+
+  String _computeSnapshot() => jsonEncode({
+        'name': _nameCtrl.text,
+        'description': _descCtrl.text,
+        'blocks': _blocks.map((b) => _stripIds(b.toJson())).toList(),
+      });
+
+  bool get _hasUnsavedChanges => _computeSnapshot() != _initialSnapshot;
+
+  void _onTextChanged() {
+    final dirty = _hasUnsavedChanges;
+    if (dirty != _lastDirty && mounted) {
+      _lastDirty = dirty;
+      setState(() {});
+    }
+  }
 
   @override
   void initState() {
     super.initState();
-    _nameCtrl = TextEditingController(text: widget.existing?.name ?? '');
-    _descCtrl = TextEditingController(text: widget.existing?.description ?? '');
+    _nameCtrl = TextEditingController(text: widget.existing?.name ?? '')
+      ..addListener(_onTextChanged);
+    _descCtrl = TextEditingController(text: widget.existing?.description ?? '')
+      ..addListener(_onTextChanged);
     _blocks = widget.existing != null
         ? widget.existing!.blocks.map((b) => b.duplicate()).toList()
         : <TypingActionBlock>[];
+    _initialSnapshot = _computeSnapshot();
   }
 
   @override
   void dispose() {
+    _nameCtrl.removeListener(_onTextChanged);
+    _descCtrl.removeListener(_onTextChanged);
     _nameCtrl.dispose();
     _descCtrl.dispose();
     super.dispose();
@@ -71,29 +111,42 @@ class _TypingPresetBlockEditorPageState
     showAppToast(context, '已撤销上一步操作');
   }
 
-  Future<void> _save() async {
+  Future<TypingBlockPreset?> _save({bool popOnSuccess = true}) async {
+    if (_isSaving) return null;
     final name = _nameCtrl.text.trim();
     if (name.isEmpty) {
       showAppToast(context, '请输入预设名称');
-      return;
+      return null;
     }
     if (_blocks.isEmpty) {
       showAppToast(context, '请至少添加一个动作步骤');
-      return;
+      return null;
     }
 
-    final preset = TypingBlockPreset(
-      id: widget.existing?.id,
-      name: name,
-      description: _descCtrl.text.trim(),
-      isBuiltIn: widget.existing?.isBuiltIn ?? false,
-      blocks: _blocks,
-    );
+    setState(() => _isSaving = true);
+    try {
+      final preset = TypingBlockPreset(
+        id: widget.existing?.id,
+        name: name,
+        description: _descCtrl.text.trim(),
+        isBuiltIn: widget.existing?.isBuiltIn ?? false,
+        blocks: _blocks,
+      );
 
-    await ref.read(typingBlockPresetsProvider.notifier).savePreset(preset);
-    if (mounted) {
-      showAppToast(context, '已保存动作预设「${preset.name}」');
-      Navigator.pop(context, preset);
+      await ref.read(typingBlockPresetsProvider.notifier).savePreset(preset);
+      if (mounted) {
+        _initialSnapshot = _computeSnapshot();
+        _lastDirty = false;
+        showAppToast(context, '已保存动作预设「${preset.name}」');
+        if (popOnSuccess) {
+          Navigator.pop(context, preset);
+        }
+      }
+      return preset;
+    } finally {
+      if (mounted) {
+        setState(() => _isSaving = false);
+      }
     }
   }
 
@@ -642,7 +695,21 @@ class _TypingPresetBlockEditorPageState
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    final dirty = _hasUnsavedChanges;
+    _lastDirty = dirty;
+
+    return UnsavedChangesGuard(
+      hasUnsavedChanges: dirty,
+      isBusy: _isSaving,
+      content: '当前动作预设修改尚未保存，离开将会丢失修改。',
+      onSave: () async {
+        final saved = await _save(popOnSuccess: false);
+        if (saved != null && context.mounted) {
+          Navigator.pop(context, saved);
+        }
+        return false;
+      },
+      child: Scaffold(
       appBar: AppBar(
         title: Text(widget.existing == null ? '新建快捷动作' : '编辑快捷动作'),
         actions: [
@@ -657,7 +724,7 @@ class _TypingPresetBlockEditorPageState
               style: FilledButton.styleFrom(
                 visualDensity: VisualDensity.compact,
               ),
-              onPressed: _save,
+              onPressed: _isSaving ? null : () => _save(),
               child: const Text(
                 '保存',
                 style: TextStyle(fontWeight: FontWeight.w600),
@@ -779,6 +846,7 @@ class _TypingPresetBlockEditorPageState
                   ),
           ),
         ],
+      ),
       ),
     );
   }

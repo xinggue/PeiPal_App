@@ -1,9 +1,12 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:peipal/presentation/widgets/common/app_toast.dart';
 
 import '../../../data/services/api/extractor_config.dart';
 import '../../../providers/providers.dart';
+import '../../widgets/common/unsaved_changes_guard.dart';
 
 class ExtractorSettingsPage extends ConsumerStatefulWidget {
   const ExtractorSettingsPage({super.key});
@@ -19,13 +22,33 @@ class _ExtractorSettingsPageState extends ConsumerState<ExtractorSettingsPage>
   late final TextEditingController _refineCtrl;
   late final TextEditingController _migrateCtrl;
   bool _isLoading = true;
+  String? _initialSnapshot;
+  bool _lastDirty = false;
+
+  String _computeSnapshot() => jsonEncode([
+        _refineCtrl.text,
+        _migrateCtrl.text,
+      ]);
+
+  bool get _hasUnsavedChanges =>
+      !_isLoading &&
+      _initialSnapshot != null &&
+      _computeSnapshot() != _initialSnapshot;
+
+  void _onTextChanged() {
+    final dirty = _hasUnsavedChanges;
+    if (dirty != _lastDirty && mounted) {
+      _lastDirty = dirty;
+      setState(() {});
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     _tabCtrl = TabController(length: 2, vsync: this);
-    _refineCtrl = TextEditingController();
-    _migrateCtrl = TextEditingController();
+    _refineCtrl = TextEditingController()..addListener(_onTextChanged);
+    _migrateCtrl = TextEditingController()..addListener(_onTextChanged);
     _load();
   }
 
@@ -35,26 +58,39 @@ class _ExtractorSettingsPageState extends ConsumerState<ExtractorSettingsPage>
     final cfg = ref.read(extractorConfigProvider);
     _refineCtrl.text = cfg.refinePromptTemplate;
     _migrateCtrl.text = cfg.migratePromptTemplate;
-    setState(() => _isLoading = false);
+    setState(() {
+      _isLoading = false;
+      _initialSnapshot = _computeSnapshot();
+      _lastDirty = false;
+    });
   }
 
   @override
   void dispose() {
     _tabCtrl.dispose();
+    _refineCtrl.removeListener(_onTextChanged);
+    _migrateCtrl.removeListener(_onTextChanged);
     _refineCtrl.dispose();
     _migrateCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _save() async {
+  Future<bool> _save({bool showFeedback = true}) async {
     final cfg = ExtractorConfig(
       refinePromptTemplate: _refineCtrl.text,
       migratePromptTemplate: _migrateCtrl.text,
     );
     await ref.read(extractorConfigProvider.notifier).save(cfg);
     if (mounted) {
-      showAppToast(context, '已保存提示词设置');
+      setState(() {
+        _initialSnapshot = _computeSnapshot();
+        _lastDirty = false;
+      });
+      if (showFeedback) {
+        showAppToast(context, '已保存提示词设置');
+      }
     }
+    return true;
   }
 
   Future<void> _reset() async {
@@ -106,7 +142,14 @@ class _ExtractorSettingsPageState extends ConsumerState<ExtractorSettingsPage>
       );
     }
 
-    return Scaffold(
+    final dirty = _hasUnsavedChanges;
+    _lastDirty = dirty;
+
+    return UnsavedChangesGuard(
+      hasUnsavedChanges: dirty,
+      content: '当前提示词修改尚未保存，离开将会丢失修改。',
+      onSave: () => _save(showFeedback: false),
+      child: Scaffold(
       appBar: AppBar(
         title: const Text('内容模板补充与迁移'),
         actions: [
@@ -115,7 +158,7 @@ class _ExtractorSettingsPageState extends ConsumerState<ExtractorSettingsPage>
             child: const Text('恢复默认'),
           ),
           FilledButton(
-            onPressed: _save,
+            onPressed: () => _save(),
             child: const Text('保存'),
           ),
           const SizedBox(width: 8),
@@ -159,6 +202,7 @@ class _ExtractorSettingsPageState extends ConsumerState<ExtractorSettingsPage>
             ),
           ),
         ],
+      ),
       ),
     );
   }

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:peipal/presentation/widgets/common/app_toast.dart';
 import 'package:peipal/presentation/widgets/common/app_sheet.dart';
+import 'package:peipal/presentation/widgets/common/unsaved_changes_guard.dart';
 
 import '../../../domain/generation/generation_log.dart';
 import '../../../domain/generation/generation_result.dart';
@@ -331,32 +332,15 @@ class _RecordReviewPageState extends ConsumerState<RecordReviewPage> {
   }
 
   Future<void> _handleBackWithUnsavedChanges() async {
-    final choice = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('有未保存的修改'),
-        content: const Text('当前文书修改尚未保存，离开将会丢失修改。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, 'discard'),
-            child: const Text('放弃修改', style: TextStyle(color: Colors.red)),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, 'stay'),
-            child: const Text('继续编辑'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, 'save'),
-            child: const Text('保存并退出'),
-          ),
-        ],
-      ),
+    final choice = await showUnsavedChangesDialog(
+      context,
+      content: '当前文书修改尚未保存，离开将会丢失修改。',
     );
     if (!mounted) return;
-    if (choice == 'discard') {
+    if (choice == UnsavedChangesAction.discard) {
       setState(() => _isDirty = false);
       Navigator.of(context).pop();
-    } else if (choice == 'save') {
+    } else if (choice == UnsavedChangesAction.save) {
       final ok = await _save(showFeedback: false);
       if (ok && mounted) {
         Navigator.of(context).pop();

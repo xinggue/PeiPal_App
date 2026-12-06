@@ -1,6 +1,9 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:peipal/presentation/widgets/common/app_toast.dart';
 import '../common/full_screen_image_viewer.dart';
-import 'dart:io';
+import '../common/unsaved_changes_guard.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:uuid/uuid.dart';
@@ -46,6 +49,14 @@ class _DocumentCollateSheetState extends State<DocumentCollateSheet> {
   bool _isSelectionMode = false;
   // 有序多选列表：保存选中文书在 _documents 中的索引，顺序即合并顺序
   final List<int> _selectedIndices = [];
+  late final String _initialSnapshot;
+
+  String _computeSnapshot() => jsonEncode([
+        for (final d in _documents)
+          {'title': d.title, 'paths': d.imagePaths},
+      ]);
+
+  bool get _hasUnsavedChanges => _computeSnapshot() != _initialSnapshot;
 
   @override
   void initState() {
@@ -58,6 +69,7 @@ class _DocumentCollateSheetState extends State<DocumentCollateSheet> {
         imagePaths: [widget.initialImagePaths[i]],
       ));
     }
+    _initialSnapshot = _computeSnapshot();
   }
 
   void _renumberDocuments() {
@@ -176,11 +188,24 @@ class _DocumentCollateSheetState extends State<DocumentCollateSheet> {
   Widget build(BuildContext context) {
     final totalPhotos = _documents.fold<int>(0, (sum, d) => sum + d.pageCount);
 
-    return Scaffold(
+    return UnsavedChangesGuard(
+      hasUnsavedChanges: _hasUnsavedChanges,
+      title: '放弃整理结果？',
+      content: '当前照片分组与排序尚未发送，离开将会丢失整理结果。',
+      discardLabel: '放弃离开',
+      stayLabel: '继续整理',
+      saveLabel: '直接发送',
+      onSave: _documents.isEmpty
+          ? null
+          : () async {
+              _onConfirm();
+              return false;
+            },
+      child: Scaffold(
       appBar: AppBar(
         leading: IconButton(
           icon: const Icon(Icons.close),
-          onPressed: () => Navigator.pop(context),
+          onPressed: () => Navigator.maybePop(context),
         ),
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -297,6 +322,7 @@ class _DocumentCollateSheetState extends State<DocumentCollateSheet> {
               ),
             ),
         ],
+      ),
       ),
     );
   }
@@ -595,6 +621,14 @@ class _DocumentPagesEditorPage extends StatefulWidget {
 class _DocumentPagesEditorPageState extends State<_DocumentPagesEditorPage> {
   late List<String> _paths;
   final List<String> _splitOutPaths = [];
+  late final String _initialSnapshot;
+
+  String _computeSnapshot() => jsonEncode({
+        'paths': _paths,
+        'splitOut': _splitOutPaths,
+      });
+
+  bool get _hasUnsavedChanges => _computeSnapshot() != _initialSnapshot;
 
   final ScrollController _scrollController = ScrollController();
   final GlobalKey _gridKey = GlobalKey();
@@ -610,6 +644,7 @@ class _DocumentPagesEditorPageState extends State<_DocumentPagesEditorPage> {
   void initState() {
     super.initState();
     _paths = List.from(widget.document.imagePaths);
+    _initialSnapshot = _computeSnapshot();
   }
 
   @override
@@ -842,7 +877,15 @@ class _DocumentPagesEditorPageState extends State<_DocumentPagesEditorPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return UnsavedChangesGuard(
+      hasUnsavedChanges: _hasUnsavedChanges,
+      content: '当前页面顺序或拆出调整尚未完成，离开将会丢失修改。',
+      saveLabel: '完成并退出',
+      onSave: () async {
+        _onSave();
+        return false;
+      },
+      child: Scaffold(
       appBar: AppBar(
         title: Text('${widget.document.title} · 页面整理 (${_paths.length}页)'),
         actions: [
@@ -934,6 +977,7 @@ class _DocumentPagesEditorPageState extends State<_DocumentPagesEditorPage> {
             ),
           ),
         ],
+      ),
       ),
     );
   }

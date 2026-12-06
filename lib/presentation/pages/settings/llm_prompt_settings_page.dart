@@ -1,9 +1,12 @@
+import 'dart:convert';
+
 import 'package:peipal/presentation/widgets/common/app_toast.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../data/services/api/llm_prompt_config.dart';
 import '../../../providers/providers.dart';
+import '../../widgets/common/unsaved_changes_guard.dart';
 
 class LlmPromptSettingsPage extends ConsumerStatefulWidget {
   const LlmPromptSettingsPage({super.key});
@@ -17,6 +20,15 @@ class _LlmPromptSettingsPageState
     extends ConsumerState<LlmPromptSettingsPage> {
   List<SystemPromptBlock> _blocks = const [];
   bool _isLoading = true;
+  String? _initialSnapshot;
+
+  String _computeSnapshot() =>
+      jsonEncode(_blocks.map((b) => b.toJson()).toList());
+
+  bool get _hasUnsavedChanges =>
+      !_isLoading &&
+      _initialSnapshot != null &&
+      _computeSnapshot() != _initialSnapshot;
 
   @override
   void initState() {
@@ -31,17 +43,22 @@ class _LlmPromptSettingsPageState
     setState(() {
       _blocks = List.from(cfg.effectiveSystemBlocks);
       _isLoading = false;
+      _initialSnapshot = _computeSnapshot();
     });
   }
 
-  Future<void> _save() async {
+  Future<bool> _save({bool showFeedback = true}) async {
     final cfg = LlmPromptConfig(
       systemBlocks: _blocks,
     );
     await ref.read(llmPromptConfigProvider.notifier).save(cfg);
     if (mounted) {
-      showAppToast(context, '已保存提示词编排设置');
+      setState(() => _initialSnapshot = _computeSnapshot());
+      if (showFeedback) {
+        showAppToast(context, '已保存提示词编排设置');
+      }
     }
+    return true;
   }
 
   Future<void> _reset() async {
@@ -129,7 +146,11 @@ class _LlmPromptSettingsPageState
       );
     }
 
-    return Scaffold(
+    return UnsavedChangesGuard(
+      hasUnsavedChanges: _hasUnsavedChanges,
+      content: '当前提示词编排修改尚未保存，离开将会丢失修改。',
+      onSave: () => _save(showFeedback: false),
+      child: Scaffold(
       appBar: AppBar(
         title: const Text('文书生成'),
         actions: [
@@ -138,7 +159,7 @@ class _LlmPromptSettingsPageState
             child: const Text('恢复默认'),
           ),
           FilledButton(
-            onPressed: _save,
+            onPressed: () => _save(),
             child: const Text('保存'),
           ),
           const SizedBox(width: 8),
@@ -278,6 +299,7 @@ class _LlmPromptSettingsPageState
             ),
           ),
         ],
+      ),
       ),
     );
   }

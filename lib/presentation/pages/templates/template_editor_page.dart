@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:peipal/presentation/widgets/common/app_toast.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,6 +10,7 @@ import '../../../domain/models/template.dart';
 import '../../../domain/models/pipeline_graph.dart';
 import '../../../domain/models/typing_profile.dart';
 import '../../../providers/providers.dart';
+import '../../widgets/common/unsaved_changes_guard.dart';
 import '../../widgets/templates/pipeline_grid.dart';
 import 'slot_editor_sheet.dart';
 import 'template_actions_sheet.dart';
@@ -47,9 +50,59 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
   final Set<String> _assignedSlots = {};
   bool _isSaving = false;
   bool _isNew = true;
+  bool _loaded = false;
+  String? _initialSnapshot;
+  bool _lastDirty = false;
   bool _selectMode = false;
   final Set<int> _selectedSlots = {};
   bool _pipelineInit = false;
+
+  static dynamic _stripIds(dynamic value) {
+    if (value is Map) {
+      return {
+        for (final entry in value.entries)
+          if (entry.key != 'id') entry.key: _stripIds(entry.value),
+      };
+    }
+    if (value is List) {
+      return value.map(_stripIds).toList();
+    }
+    return value;
+  }
+
+  String _computeSnapshot() {
+    final normalizedProfiles = _typingProfiles.map((p) {
+      final blocks = (p.blocks.isEmpty && _slots.isNotEmpty)
+          ? p.effectiveBlocks(_slots)
+          : p.blocks;
+      return {
+        'name': p.name,
+        'postKeySettleMs': p.postKeySettleMs,
+        'keyComboHoldMs': p.keyComboHoldMs,
+        'blocks': blocks.map((b) => _stripIds(b.toJson())).toList(),
+      };
+    }).toList();
+    return jsonEncode({
+      'name': _nameCtrl.text,
+      'version': _versionCtrl.text,
+      'slots': _slots.map((s) => s.toJson()).toList(),
+      'pipeline': (_pipeline ?? PipelineGraph()).toJsonString(),
+      'typingProfiles': normalizedProfiles,
+    });
+  }
+
+  bool get _hasUnsavedChanges {
+    if (widget.isReadOnly || !_loaded || _initialSnapshot == null) return false;
+    return _computeSnapshot() != _initialSnapshot;
+  }
+
+  void _onTextChanged() {
+    final dirty = _hasUnsavedChanges;
+    if (dirty != _lastDirty && mounted) {
+      _lastDirty = dirty;
+      setState(() {});
+    }
+  }
 
   @override
   void initState() {
@@ -76,12 +129,19 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
       _typingProfiles = List.from(preview.typingProfiles);
       _createdAt = preview.createdAt;
       _isNew = false;
+      _loaded = true;
       _ensurePipeline();
     } else {
-      _nameCtrl = TextEditingController();
-      _versionCtrl = TextEditingController(text: '1.0');
+      _nameCtrl = TextEditingController()..addListener(_onTextChanged);
+      _versionCtrl = TextEditingController(text: '1.0')
+        ..addListener(_onTextChanged);
       _isNew = widget.templateId == null;
-      if (!_isNew) _loadTemplate();
+      if (_isNew) {
+        _loaded = true;
+        _initialSnapshot = _computeSnapshot();
+      } else {
+        _loadTemplate();
+      }
     }
   }
 
@@ -97,6 +157,9 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
         _typingProfiles = List.from(t.typingProfiles);
         _createdAt = t.createdAt;
         _ensurePipeline();
+        _loaded = true;
+        _initialSnapshot = _computeSnapshot();
+        _lastDirty = false;
       });
     }
   }
@@ -144,37 +207,53 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
   @override
   void dispose() {
     _tabCtrl.dispose();
+    _nameCtrl.removeListener(_onTextChanged);
+    _versionCtrl.removeListener(_onTextChanged);
     _nameCtrl.dispose();
     _versionCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _save() async {
+  Future<bool> _save({bool popOnSuccess = true}) async {
+    if (_isSaving) return false;
     if (_nameCtrl.text.trim().isEmpty) {
       showAppToast(context, '请输入模板名称');
-      return;
+      return false;
     }
     setState(() => _isSaving = true);
 
-    final template = Template(
-      id: _isNew ? null : widget.templateId,
-      name: _nameCtrl.text.trim(),
-      version: _versionCtrl.text.trim(),
-      slots: List.from(_slots),
-      pipeline: _pipeline ?? PipelineGraph(),
-      typingProfiles: List.from(_typingProfiles),
-      createdAt: _createdAt,
-    );
+    try {
+      final template = Template(
+        id: _isNew ? null : widget.templateId,
+        name: _nameCtrl.text.trim(),
+        version: _versionCtrl.text.trim(),
+        slots: List.from(_slots),
+        pipeline: _pipeline ?? PipelineGraph(),
+        typingProfiles: List.from(_typingProfiles),
+        createdAt: _createdAt,
+      );
 
-    final repo = ref.read(templateRepositoryProvider);
-    if (_isNew) {
-      await repo.insert(template);
-    } else {
-      await repo.update(template);
+      final repo = ref.read(templateRepositoryProvider);
+      if (_isNew) {
+        await repo.insert(template);
+      } else {
+        await repo.update(template);
+      }
+
+      ref.invalidate(templatesProvider);
+      if (mounted) {
+        _initialSnapshot = _computeSnapshot();
+        _lastDirty = false;
+        if (popOnSuccess) {
+          context.pop();
+        }
+      }
+      return true;
+    } finally {
+      if (mounted) {
+        setState(() => _isSaving = false);
+      }
     }
-
-    ref.invalidate(templatesProvider);
-    if (mounted) context.pop();
   }
 
   void _addSlot() {
@@ -263,7 +342,15 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
         ? '预览文书类型 · ${_nameCtrl.text}'
         : (_isNew ? '新建文书类型' : '编辑文书类型');
 
-    return Scaffold(
+    final dirty = _hasUnsavedChanges;
+    _lastDirty = dirty;
+
+    return UnsavedChangesGuard(
+      hasUnsavedChanges: dirty,
+      isBusy: _isSaving,
+      content: '当前文书类型修改尚未保存，离开将会丢失修改。',
+      onSave: () => _save(popOnSuccess: false),
+      child: Scaffold(
       appBar: AppBar(
         title: Text(titleText),
         actions: [
@@ -274,7 +361,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
                 style: FilledButton.styleFrom(
                   visualDensity: VisualDensity.compact,
                 ),
-                onPressed: _isSaving ? null : _save,
+                onPressed: _isSaving ? null : () => _save(),
                 child: _isSaving
                     ? const SizedBox(
                         width: 15,
@@ -365,6 +452,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage>
             ),
           ),
         ],
+      ),
       ),
     );
   }
