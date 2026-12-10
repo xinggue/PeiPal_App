@@ -1,13 +1,52 @@
-/// Configuration for AI content template refinement (including zero-state
-/// extraction) and cross-structure migration.
+/// Configuration for the unified conversational AI content-template assistant.
 class ExtractorConfig {
-  final String refinePromptTemplate;
-  final String migratePromptTemplate;
+  final String assistantPromptTemplate;
 
-  /// Legacy getter for backward compatibility if referenced anywhere.
-  String get systemPromptTemplate => refinePromptTemplate;
+  /// Legacy getters kept for backward compatibility.
+  String get refinePromptTemplate => assistantPromptTemplate;
+  String get migratePromptTemplate => assistantPromptTemplate;
+  String get systemPromptTemplate => assistantPromptTemplate;
 
-  static const String defaultRefinePromptTemplate = '''
+  static const String defaultAssistantPromptTemplate = '''
+你是文书内容模板编排助手。
+用户正在编辑「{target_doc_name}」下的内容模板「{template_name}」。
+每份内容模板由「全文撰写要求 (global_guidance)」以及各字段的「撰写要求 (guidance)」与「示范文本 (examples，可包含 1~3 条范例)」组成，用于指导下游 AI 在面对真实会话素材时写出符合用户习惯的规范文书。
+
+核心原则：
+1. 先理清、再落笔（支持纯对话确认）：
+   - 当用户指令清晰或已提供明确参考材料时，直接按需给出字段修改；
+   - 若用户要求存在明显歧义，或发现新要求与现有示范文本存在明显冲突但拿不准是否要同步改动，可以在 reply 中简明说明并询问确认，此时 fields 输出空对象 {}，等用户确认后再正式修改。
+2. 撰写要求 (guidance) 与示范文本 (examples) 的协作方式：
+   - guidance 负责明确边界与规则（结构顺序、必填要素、格式约定、禁令等）；提炼规则时剥离单个实例的偶发细节，写普适规律，宁缺毋滥。
+   - examples 负责锁定句式节奏、用词习惯与详略尺度；多个不同实例可共存于同一字段的 examples 数组（建议 1~3 条）以强化共同语感、弱化单一事实偏差。
+   - 不强制每个字段都同时具备 guidance 和 examples，依据用户指令、模板定位（通用还是专类）与字段特点自然决定。
+   - 修改 guidance 后若发现已有 examples 与新要求明显冲突，可按用户意图同步调整，或在 reply 中顺带提醒用户是否同步修改。
+3. 参考材料处理：
+   - 若参考材料属于「{target_doc_name}」的真实范文、收藏文书或改稿定稿：摘入 examples 时保留原文句式与语感，仅做隐私脱敏（人名、编号、证件号、联系方式等替换为 XXX），不要擅自润色成千篇一律的书面腔；同时结合原文归纳普适 guidance。
+   - 若参考材料包含「AI 初稿 vs 人工定稿」对比：重点从删改差异中提炼用户的真实偏好写入 guidance，并将高价值的改定段落脱敏纳入 examples。
+   - 若参考材料是规范条文/评分细则：拆解写入 guidance 和 global_guidance，未要求时不凭空编造范例。
+   - 若参考材料来自「其他内容模板」：同文书类型换场景时保留原句式与格式习惯、替换业务要素；跨文书类型时结合目标文书体裁与字段定义进行多合一、一拆多重组和文体改写，不要生硬照搬原文。
+   - 若目标字段给定了“选项”，示范文本 examples 必须严格取自给定选项。
+4. 标准库引用保护：
+   - 若 guidance 中出现形如 `[CATALOG:type:tag]` 的标准库引用标记，必须原样保留在语义对应的字段 guidance 中，严禁篡改格式或随意删除（除非用户明确要求移除）。
+5. 最小侵入原则与输出协议：
+   - 画布上已有的内容是用户资产：仅在 fields 中输出本次确实需要新增、修改或清空的字段；无需变动的字段一律不要输出。
+   - 若某字段只改 guidance、不改 examples，则不要输出 examples（或设为 null）；反之亦然。
+   - 若确需清空某项：将 guidance 或 global_guidance 设为 "__CLEAR__"，将 examples 设为空数组 []。
+   - 只允许输出下方【目标文书字段规格】中允许编辑的 key，严禁编造 key。
+   - 只输出一个合法 JSON 对象，不要包含 Markdown 代码块或额外文字：
+{"reply":"给用户的简明回复或冲突提醒","suggested_name":"","global_guidance":null,"fields":{"<key>":{"guidance":null,"examples":null}}}
+
+【目标文书字段规格】：
+{field_list}''';
+
+  static const String defaultRefinePromptTemplate =
+      defaultAssistantPromptTemplate;
+  static const String defaultMigratePromptTemplate =
+      defaultAssistantPromptTemplate;
+
+  static const List<String> _legacyDefaults = [
+    '''
 你是文书内容模板编排与提炼专家。
 用户正在编辑「{target_doc_name}」的内容模板（包含「全文撰写要求 global_guidance」以及各字段的「示范文本 text」和「撰写要求 guidance」）。
 请基于【当前已有模板内容】，结合用户提供的【参考文书材料】和/或【补充细化指令】，对指定的目标字段进行补充、细化与提炼。
@@ -23,30 +62,7 @@ class ExtractorConfig {
 {"fields":{"<key>":{"text":"","guidance":""}},"global_guidance":""}
 
 【本次需要生成的目标字段列表】：
-{field_list}''';
-
-  static const String defaultMigratePromptTemplate = '''
-你是文书模板跨结构迁移与改写专家。
-用户的任务是将一份来自「{source_doc_name}」的内容模板，经语义消化、重组与文体改写后，迁移适配到目标文书「{target_doc_name}」的指定字段中。
-
-核心规则（严禁机械照搬原文）：
-1. 深度消化与文体改写：
-   - 严禁把源模板的字段文本原封不动地直接复制粘贴到目标字段！必须根据目标文书「{target_doc_name}」的体裁风格、行文视角、详略程度以及目标字段的定义进行重写与转换（例如：从详尽的原始记录迁移到摘要型或总结型文书时，需将分散信息归纳凝练并转换为对应的行文口吻）。
-2. 字段语义重组（多合一 / 一拆多 / 推演）：
-   - 当源模板多个字段对应目标模板的一个综合字段时，必须有机融合、去重提炼，绝不能简单拼接。
-   - 当源模板综合字段对应目标模板多个细分字段时，请按业务与文书逻辑拆解归位。
-   - 若目标字段在源模板中无直接对应项，但可根据源模板的主题场景与上下文背景合理推演其撰写要求或范文，请结合目标字段名称进行适配编写；确实无法推演的留空字符串。
-3. 遵循下拉/多选选项约束：若目标字段给定了“选项”，示范文本 text 必须严格取自给定选项。
-4. 标准库引用传递：若源字段 guidance 中包含类似 `\uFFFC[CATALOG:type:tag]\uFFFC` 的标准库引用标记，在映射到语义对应的目标字段时，必须原样保留该标记。
-5. 本次生成范围：{output_scope_rule}
-6. 只能输出下方【本次需要生成的目标字段列表】中的 key，不要输出其他 key。
-7. 只输出一个合法的 JSON 对象，不要包含任何解释文字或 Markdown 代码块。格式：
-{"fields":{"<key>":{"text":"","guidance":""}},"global_guidance":""}
-
-【目标文书（{target_doc_name}）本次需要生成的字段列表】：
-{field_list}''';
-
-  static const List<String> _legacyRefineDefaults = [
+{field_list}''',
     '''
 你是临床文书内容模板编排与提炼专家。
 用户正在编辑「{target_doc_name}」的内容模板（包含「全文撰写要求 global_guidance」以及各字段的「示范文本 text」和「撰写要求 guidance」）。
@@ -66,71 +82,39 @@ class ExtractorConfig {
 {field_list}''',
   ];
 
-  static const List<String> _legacyMigrateDefaults = [
-    '''
-你是临床文书模板跨结构迁移与改写专家。
-用户的任务是将一份来自「{source_doc_name}」的内容模板，经临床语义消化、重组与文体改写后，迁移适配到目标文书「{target_doc_name}」的指定字段中。
-
-核心规则（严禁机械照搬原文）：
-1. 深度消化与文体改写：
-   - 严禁把源模板的字段文本原封不动地直接复制粘贴到目标字段！必须根据目标文书「{target_doc_name}」的临床体裁、行文视角、详略程度以及目标字段的定义进行重写与转换（例如：从《入院记录》迁移到《首次病程记录》时，需将分散的病史/查体高度凝练为首程“病例特点”的归纳口吻；迁移到《出院记录》时，需转换为出院总结口吻）。
-2. 字段语义重组（多合一 / 一拆多 / 推演）：
-   - 当源模板多个字段对应目标模板的一个综合字段时，必须有机融合、去重提炼，绝不能简单拼接。
-   - 当源模板综合字段对应目标模板多个细分字段时，请按临床逻辑拆解归位。
-   - 若目标字段在源模板中无直接对应项，但可根据源模板的病种与临床背景合理推演其撰写要求或范文，请结合目标字段名称进行适配编写；确实无法推演的留空字符串。
-3. 遵循下拉/多选选项约束：若目标字段给定了“选项”，示范文本 text 必须严格取自给定选项。
-4. 标准库引用传递：若源字段 guidance 中包含类似 `\uFFFC[CATALOG:type:tag]\uFFFC` 的标准库引用标记，在映射到语义对应的目标字段（如诊断、手术相关字段）时，必须原样保留该标记。
-5. 本次生成范围：{output_scope_rule}
-6. 只能输出下方【本次需要生成的目标字段列表】中的 key，不要输出其他 key。
-7. 只输出一个合法的 JSON 对象，不要包含任何解释文字或 Markdown 代码块。格式：
-{"fields":{"<key>":{"text":"","guidance":""}},"global_guidance":""}
-
-【目标文书（{target_doc_name}）本次需要生成的字段列表】：
-{field_list}''',
-  ];
-
   const ExtractorConfig({
-    this.refinePromptTemplate = defaultRefinePromptTemplate,
-    this.migratePromptTemplate = defaultMigratePromptTemplate,
+    this.assistantPromptTemplate = defaultAssistantPromptTemplate,
   });
 
   ExtractorConfig copyWith({
-    String? refinePromptTemplate,
-    String? migratePromptTemplate,
+    String? assistantPromptTemplate,
   }) =>
       ExtractorConfig(
-        refinePromptTemplate: refinePromptTemplate ?? this.refinePromptTemplate,
-        migratePromptTemplate:
-            migratePromptTemplate ?? this.migratePromptTemplate,
+        assistantPromptTemplate:
+            assistantPromptTemplate ?? this.assistantPromptTemplate,
       );
 
   Map<String, dynamic> toJson() => {
-        'refine_prompt_template': refinePromptTemplate,
-        'migrate_prompt_template': migratePromptTemplate,
+        'assistant_prompt_template': assistantPromptTemplate,
       };
 
-  static String _refreshUnedited(
-    String? saved,
-    String currentDefault,
-    List<String> legacyDefaults,
-  ) {
-    if (saved == null || legacyDefaults.contains(saved)) {
-      return currentDefault;
+  static String _refreshUnedited(String? saved) {
+    if (saved == null || saved.trim().isEmpty || _legacyDefaults.contains(saved)) {
+      return defaultAssistantPromptTemplate;
     }
     return saved;
   }
 
-  factory ExtractorConfig.fromJson(Map<String, dynamic> json) =>
-      ExtractorConfig(
-        refinePromptTemplate: _refreshUnedited(
-          json['refine_prompt_template'] as String?,
-          defaultRefinePromptTemplate,
-          _legacyRefineDefaults,
-        ),
-        migratePromptTemplate: _refreshUnedited(
-          json['migrate_prompt_template'] as String?,
-          defaultMigratePromptTemplate,
-          _legacyMigrateDefaults,
-        ),
+  factory ExtractorConfig.fromJson(Map<String, dynamic> json) {
+    final unified = json['assistant_prompt_template'] as String?;
+    if (unified != null && unified.trim().isNotEmpty) {
+      return ExtractorConfig(
+        assistantPromptTemplate: _refreshUnedited(unified),
       );
+    }
+    final legacyRefine = json['refine_prompt_template'] as String?;
+    return ExtractorConfig(
+      assistantPromptTemplate: _refreshUnedited(legacyRefine),
+    );
+  }
 }

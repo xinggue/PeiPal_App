@@ -26,8 +26,8 @@ class PromptSettingsPage extends ConsumerWidget {
             const Divider(height: 1),
             ListTile(
               leading: const Icon(Icons.auto_awesome_outlined),
-              title: const Text('内容模板补充与迁移'),
-              subtitle: const Text('范文拆分、补充细化与跨文书迁移提示词'),
+              title: const Text('内容模板 AI 助手'),
+              subtitle: const Text('内容模板对话生成与修改提示词'),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => context.push('/settings/extractor'),
             ),

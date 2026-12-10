@@ -76,9 +76,18 @@ class StagePromptCompiler {
             .where((e) => e.isNotEmpty)
             .toList();
         if (nonEmptyEx.isNotEmpty) {
-          fieldSpecsBuffer.writeln('  * 模板范文参考:');
-          for (final ex in nonEmptyEx) {
-            fieldSpecsBuffer.writeln('    "$ex"');
+          if (nonEmptyEx.length == 1) {
+            fieldSpecsBuffer.writeln(
+              '  * 示范文本参考（贴合其句式、用词习惯与详略尺度；具体事实严格以当前会话素材为准，勿照抄无关阳性事实）:',
+            );
+            fieldSpecsBuffer.writeln('    "${nonEmptyEx.first}"');
+          } else {
+            fieldSpecsBuffer.writeln(
+              '  * 示范文本参考（共 ${nonEmptyEx.length} 条，请取共同的句式骨架与表达习惯；具体事实严格以当前会话素材为准）:',
+            );
+            for (var i = 0; i < nonEmptyEx.length; i++) {
+              fieldSpecsBuffer.writeln('    ${i + 1}. "${nonEmptyEx[i]}"');
+            }
           }
         }
       }

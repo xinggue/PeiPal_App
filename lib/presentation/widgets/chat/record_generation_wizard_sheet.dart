@@ -1,5 +1,8 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
 
 import '../../../data/services/task/task_center.dart';
 import '../../../domain/models/catalog_mention.dart';
@@ -74,6 +77,7 @@ class _RecordGenerationWizardSheetState
   String? _selectedReasoningEffort;
   String? _activeQuickPresetId;
   final TextEditingController _instructionsController = TextEditingController();
+  final List<Message> _referencedStarredRecords = [];
 
   ({List<String> options, String defaultEffort}) _activeEffortCapabilities() {
     if (ref.read(isChinaAiRestrictedProvider)) {
@@ -304,6 +308,9 @@ class _RecordGenerationWizardSheetState
             ? _selectedReasoningEffort
             : effortCap.defaultEffort);
 
+    final typedExtra = _instructionsController.text.trim();
+    final combinedExtra = _buildCombinedExtraInstructions(typedExtra);
+
     Navigator.pop(
       context,
       GenerationWizardResult(
@@ -311,10 +318,141 @@ class _RecordGenerationWizardSheetState
         contentTemplate: _selectedContentTemplate,
         allMaterials: _allMaterials,
         selectedSlotKeys: _selectedSlotKeys,
-        extraInstructions: _instructionsController.text.trim(),
+        extraInstructions: combinedExtra,
         reasoningEffort: finalEffort,
       ),
     );
+  }
+
+  String _buildCombinedExtraInstructions(String typedExtra) {
+    if (_referencedStarredRecords.isEmpty) return typedExtra;
+    final buf = StringBuffer();
+    if (typedExtra.isNotEmpty) {
+      buf.writeln(typedExtra);
+      buf.writeln();
+    }
+    buf.writeln('【参考收藏文书（仅参考句式习惯、行文风格与详略结构，具体事实严格以当前会话素材为准）】：');
+    for (var i = 0; i < _referencedStarredRecords.length; i++) {
+      final m = _referencedStarredRecords[i];
+      final meta = m.recordMeta;
+      final title = (meta?.starNote?.trim().isNotEmpty == true)
+          ? meta!.starNote!.trim()
+          : (meta?.templateName ?? '收藏文书 ${i + 1}');
+      buf.writeln('--- 参考文书 ${i + 1}：$title ---');
+      final labels = <String, String>{
+        for (final s in meta?.slotSnapshots ?? const [])
+          if (s['key'] != null)
+            s['key'].toString():
+                (s['label']?.toString().isNotEmpty == true
+                    ? s['label'].toString()
+                    : s['key'].toString()),
+      };
+      try {
+        final decoded = jsonDecode(m.recordJson ?? '{}');
+        if (decoded is Map) {
+          for (final e in decoded.entries) {
+            final v = e.value?.toString().trim() ?? '';
+            if (v.isEmpty) continue;
+            final label = labels[e.key.toString()] ?? e.key.toString();
+            buf.writeln('$label：$v');
+          }
+        }
+      } catch (_) {}
+    }
+    return buf.toString().trim();
+  }
+
+  Future<void> _pickStarredRecords(List<Message> starred) async {
+    final selectedIds = {for (final m in _referencedStarredRecords) m.id};
+    final df = DateFormat('MM-dd HH:mm');
+    final picked = await showModalBottomSheet<Set<String>>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.68,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 14, 12, 8),
+                child: Row(
+                  children: [
+                    const Text(
+                      '引用收藏文书',
+                      style: TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const Spacer(),
+                    FilledButton.tonal(
+                      style: FilledButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      onPressed: () => Navigator.pop(ctx, selectedIds),
+                      child: Text('确定 (${selectedIds.length})'),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: starred.length,
+                  itemBuilder: (_, i) {
+                    final m = starred[i];
+                    final meta = m.recordMeta;
+                    final title = (meta?.starNote?.trim().isNotEmpty == true)
+                        ? meta!.starNote!.trim()
+                        : (meta?.templateName ?? '收藏文书');
+                    return CheckboxListTile(
+                      dense: true,
+                      value: selectedIds.contains(m.id),
+                      title: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 13.5),
+                      ),
+                      subtitle: Text(
+                        [
+                          if (meta?.templateName != null &&
+                              meta!.templateName != title)
+                            meta.templateName!,
+                          df.format(m.createdAt.toLocal()),
+                        ].join(' · '),
+                        style: const TextStyle(fontSize: 11.5),
+                      ),
+                      onChanged: (v) {
+                        setSheetState(() {
+                          if (v == true) {
+                            selectedIds.add(m.id);
+                          } else {
+                            selectedIds.remove(m.id);
+                          }
+                        });
+                      },
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (picked == null || !mounted) return;
+    final byId = {for (final m in starred) m.id: m};
+    setState(() {
+      _referencedStarredRecords
+        ..clear()
+        ..addAll(picked.map((id) => byId[id]).whereType<Message>());
+    });
   }
 
   @override
@@ -1199,6 +1337,52 @@ class _RecordGenerationWizardSheetState
         ),
 
         const SizedBox(height: 12),
+
+        // 引用收藏文书（若存在）
+        Builder(
+          builder: (context) {
+            final starred =
+                ref.watch(starredRecordsProvider).valueOrNull ?? const [];
+            if (starred.isEmpty && _referencedStarredRecords.isEmpty) {
+              return const SizedBox.shrink();
+            }
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    avatar: const Icon(Icons.star_outline_rounded, size: 15),
+                    label: const Text(
+                      '引用收藏文书',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    onPressed: () => _pickStarredRecords(starred),
+                  ),
+                  for (final m in _referencedStarredRecords)
+                    InputChip(
+                      visualDensity: VisualDensity.compact,
+                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      label: Text(
+                        m.recordMeta?.starNote?.trim().isNotEmpty == true
+                            ? m.recordMeta!.starNote!.trim()
+                            : (m.recordMeta?.templateName ?? '收藏文书'),
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      onDeleted: () => setState(() {
+                        _referencedStarredRecords
+                            .removeWhere((r) => r.id == m.id);
+                      }),
+                    ),
+                ],
+              ),
+            );
+          },
+        ),
 
         // 中间：额外要求输入框
         TextField(

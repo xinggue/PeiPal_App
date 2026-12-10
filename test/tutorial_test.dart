@@ -95,6 +95,34 @@ class MockMessageRepo implements MessageRepository {
       _list.add(message);
 
   @override
+  Future<List<Message>> getStarredRecords({String? templateId}) async => _list
+      .where((m) =>
+          m.type == MessageType.generatedRecord &&
+          m.recordMeta?.isStarred == true &&
+          (templateId == null || m.templateId == templateId))
+      .toList();
+
+  @override
+  Future<List<Message>> getRecordsByContentTemplate(
+    String contentTemplateId, {
+    int limit = 50,
+  }) async =>
+      _list
+          .where((m) =>
+              m.type == MessageType.generatedRecord &&
+              m.recordMeta?.contentTemplateId == contentTemplateId)
+          .take(limit)
+          .toList();
+
+  @override
+  Future<Message?> updateRecordStar(
+    String messageId, {
+    required bool isStarred,
+    String? starNote,
+  }) async =>
+      null;
+
+  @override
   Future<void> update(Message message) async {
     final idx = _list.indexWhere((m) => m.id == message.id);
     if (idx != -1) _list[idx] = message;

@@ -1,12 +1,156 @@
 import 'dart:convert';
 
+import 'package:dio/dio.dart';
+
 import '../../domain/models/catalog_mention.dart';
 import '../../domain/models/content_template.dart';
+import '../../domain/models/message.dart';
 import '../../domain/models/template.dart';
 import 'api/api_service.dart';
 import 'api/extractor_config.dart';
 
-/// Content extracted by the LLM for one field.
+/// Current canvas draft state for one slot.
+class TemplateSlotDraft {
+  final List<String> examples;
+  final String guidance;
+
+  const TemplateSlotDraft({
+    this.examples = const [],
+    this.guidance = '',
+  });
+
+  bool get isEmpty =>
+      guidance.trim().isEmpty && examples.every((e) => e.trim().isEmpty);
+}
+
+/// Explicit tristate patch for one slot:
+/// - null & !clear => untouched
+/// - clear => explicitly cleared
+/// - non-null => replaced with new value
+class TemplateFieldPatch {
+  final String? guidance;
+  final bool clearGuidance;
+  final List<String>? examples;
+  final bool clearExamples;
+
+  const TemplateFieldPatch({
+    this.guidance,
+    this.clearGuidance = false,
+    this.examples,
+    this.clearExamples = false,
+  });
+
+  bool get hasGuidanceChange => clearGuidance || guidance != null;
+  bool get hasExamplesChange => clearExamples || examples != null;
+  bool get isEmpty => !hasGuidanceChange && !hasExamplesChange;
+}
+
+/// Result of one conversational turn with the AI template assistant.
+class TemplateAiResult {
+  final String reply;
+  final String suggestedName;
+  final String? globalGuidance;
+  final bool clearGlobalGuidance;
+  final Map<String, TemplateFieldPatch> fields;
+
+  const TemplateAiResult({
+    this.reply = '',
+    this.suggestedName = '',
+    this.globalGuidance,
+    this.clearGlobalGuidance = false,
+    this.fields = const {},
+  });
+
+  bool get hasGlobalGuidanceChange =>
+      clearGlobalGuidance ||
+      (globalGuidance != null && globalGuidance!.trim().isNotEmpty);
+
+  bool get hasEdits =>
+      hasGlobalGuidanceChange || fields.values.any((f) => !f.isEmpty);
+
+  bool get isEmpty => reply.trim().isEmpty && !hasEdits;
+}
+
+/// One in-memory turn in the current editing session's AI chat.
+class TemplateChatTurn {
+  final String role; // 'user' | 'assistant'
+  final String displayText;
+  final String promptText;
+  final List<String> attachmentLabels;
+  final List<String> touchedKeys;
+
+  const TemplateChatTurn({
+    required this.role,
+    required this.displayText,
+    required this.promptText,
+    this.attachmentLabels = const [],
+    this.touchedKeys = const [],
+  });
+}
+
+/// Reference material attached to a user turn.
+sealed class TemplateAiAttachment {
+  final String id;
+  final String chipLabel;
+
+  const TemplateAiAttachment({required this.id, required this.chipLabel});
+}
+
+/// Pasted sample text, clinical guideline, or OCR result.
+class TextSampleAttachment extends TemplateAiAttachment {
+  final String title;
+  final String text;
+
+  const TextSampleAttachment({
+    required super.id,
+    required this.title,
+    required this.text,
+  }) : super(chipLabel: title);
+}
+
+/// Reference to another local or Hub content template (same or cross-structure).
+class TemplateRefAttachment extends TemplateAiAttachment {
+  final Template structure;
+  final ContentTemplate content;
+  final bool isExternal;
+
+  TemplateRefAttachment({
+    required super.id,
+    required this.structure,
+    required this.content,
+    this.isExternal = false,
+  }) : super(chipLabel: '模板：${content.name}');
+}
+
+/// Reference to a starred generated document.
+class StarredRecordAttachment extends TemplateAiAttachment {
+  final Message record;
+  final String displayTitle;
+  final String? patientName;
+
+  StarredRecordAttachment({
+    required super.id,
+    required this.record,
+    required this.displayTitle,
+    this.patientName,
+  }) : super(chipLabel: '收藏：$displayTitle');
+}
+
+/// Review feedback carrying AI original draft vs user-edited final record.
+class ReviewFeedbackAttachment extends TemplateAiAttachment {
+  final Message record;
+  final String displayTitle;
+  final String? patientName;
+
+  ReviewFeedbackAttachment({
+    required super.id,
+    required this.record,
+    required this.displayTitle,
+    this.patientName,
+  }) : super(chipLabel: '改稿记录：$displayTitle');
+}
+
+/// Legacy single-example DTO kept for backward compatibility in tests/callers.
 class ExtractedField {
   final String text;
   final String guidance;
@@ -26,282 +170,45 @@ class ExtractionResult {
       globalGuidance.isEmpty && fields.values.every((f) => f.isEmpty);
 }
 
-/// Splits a complete sample record into per-field template text, refines an
-/// existing content template with new sample/instructions, or migrates a
-/// content template across different document structures.
+/// Unified conversational AI engine for creating, refining, adapting, and
+/// updating [ContentTemplate] drafts with multi-example & patch Diff support.
 class ContentTemplateExtractor {
+  static const String clearSentinel = '__CLEAR__';
+
   final ApiService _api;
 
   ContentTemplateExtractor(this._api);
 
-  static String _formatSlotList(List<TemplateSlot> slots) {
-    final fieldLines = StringBuffer();
-    for (final s in slots) {
-      fieldLines.write('- ${s.key}：${s.label}（${_typeLabel(s.type)}');
-      if (s.options != null && s.options!.isNotEmpty) {
-        fieldLines.write('，选项：${s.options!.join('/')}');
-      }
-      fieldLines.writeln('）');
-    }
-    return fieldLines.toString();
-  }
-
-  static String _buildOutputScopeRule({
-    required bool includeExamples,
-    required bool includeGuidance,
-  }) {
-    if (includeExamples && includeGuidance) {
-      return '同时生成各目标字段的「示范文本 (text)」与「撰写要求 (guidance)」以及「全文要求 (global_guidance)」。';
-    } else if (includeExamples && !includeGuidance) {
-      return '本次仅生成「示范文本 (text)」：所有字段的 guidance 及 global_guidance 一律输出空字符串 ""。';
-    } else if (!includeExamples && includeGuidance) {
-      return '本次仅生成「撰写要求 (guidance)」与「全文要求 (global_guidance)」：所有字段的 text 一律输出空字符串 ""。';
-    }
-    return '不生成任何内容。';
-  }
-
-  static String _renderSystemTemplate(
-    String template, {
-    required String fieldList,
-    required String outputScopeRule,
-    String targetDocName = '当前文书',
-    String sourceDocName = '',
-  }) {
-    var out = template
-        .replaceAll('{target_doc_name}', targetDocName)
-        .replaceAll('{source_doc_name}', sourceDocName)
-        .replaceAll('{output_scope_rule}', outputScopeRule);
-
-    if (out.contains('{field_list}')) {
-      out = out.replaceAll('{field_list}', fieldList);
-    } else {
-      out = '$out\n\n【本次需要生成的目标字段列表】：\n$fieldList';
-    }
-    return out.trim();
-  }
-
-  /// Legacy helper kept for compatibility: delegates to [buildRefinePrompt].
-  static ({String system, String user}) buildPrompt(
-    List<TemplateSlot> slots,
-    String record, {
-    ExtractorConfig? config,
-  }) {
-    return buildRefinePrompt(
-      slots: slots,
-      sampleRecord: record,
-      config: config,
+  /// Converts `\uFFFC[CATALOG:type:tag]\uFFFC` into clean `[CATALOG:type:tag]`
+  /// so LLMs never strip or corrupt invisible Unicode object replacement chars.
+  static String toPromptCatalogText(String text) {
+    if (!CatalogMentionHelper.hasMentions(text)) return text;
+    return CatalogMentionHelper.replaceMentions(
+      text,
+      (ref) => '[CATALOG:${ref.catalogType}:${ref.tag}]',
     );
   }
 
-  /// Builds prompt for incremental refinement (or zero-state extraction when
-  /// [currentFields] and [currentGlobalGuidance] are empty).
-  static ({String system, String user}) buildRefinePrompt({
-    required List<TemplateSlot> slots,
-    String targetStructureName = '当前文书',
-    String currentGlobalGuidance = '',
-    Map<String, ExtractedField> currentFields = const {},
-    String sampleRecord = '',
-    String instruction = '',
-    bool includeExamples = true,
-    bool includeGuidance = true,
-    ExtractorConfig? config,
-  }) {
-    final cfg = config ?? const ExtractorConfig();
-    final fieldLines = _formatSlotList(slots);
-    final scopeRule = _buildOutputScopeRule(
-      includeExamples: includeExamples,
-      includeGuidance: includeGuidance,
-    );
-
-    final system = _renderSystemTemplate(
-      cfg.refinePromptTemplate,
-      fieldList: fieldLines,
-      outputScopeRule: scopeRule,
-      targetDocName: targetStructureName,
-    );
-
-    final hasCurrent = currentGlobalGuidance.trim().isNotEmpty ||
-        currentFields.values.any((f) => !f.isEmpty);
-
-    final userBuf = StringBuffer();
-    if (hasCurrent) {
-      final currentJson = <String, dynamic>{
-        'global_guidance': currentGlobalGuidance.trim(),
-        'fields': {
-          for (final s in slots)
-            if (currentFields[s.key] != null && !currentFields[s.key]!.isEmpty)
-              s.key: {
-                'label': s.label,
-                'text': currentFields[s.key]!.text,
-                'guidance': currentFields[s.key]!.guidance,
-              },
-        },
-      };
-      userBuf
-        ..writeln('【当前已有模板内容】：')
-        ..writeln(const JsonEncoder.withIndent('  ').convert(currentJson))
-        ..writeln();
-    } else {
-      userBuf.writeln('【当前已有模板内容】：（当前为空白模板）\n');
-    }
-
-    if (instruction.trim().isNotEmpty) {
-      userBuf
-        ..writeln('【补充细化指令】：')
-        ..writeln(instruction.trim())
-        ..writeln();
-    }
-
-    if (sampleRecord.trim().isNotEmpty) {
-      userBuf
-        ..writeln('【参考文书材料】：')
-        ..writeln(sampleRecord.trim());
-    }
-
-    return (
-      system: system,
-      user: userBuf.toString().trim(),
-    );
+  /// Normalizes any bare or partially-wrapped `[CATALOG:type:tag]` returned by
+  /// the LLM into canonical `\uFFFC[CATALOG:type:tag]\uFFFC` tokens so
+  /// [MentionTextEditingController] always renders interactive chips.
+  static String normalizeCatalogMentions(String text) {
+    if (!CatalogMentionHelper.hasMentions(text)) return text;
+    return CatalogMentionHelper.replaceMentions(text, (ref) => ref.token);
   }
 
-  /// Builds prompt for migrating a content template from a source structure
-  /// template to a target structure template.
-  static ({String system, String user}) buildMigratePrompt({
-    required String sourceStructureName,
-    required List<TemplateSlot> sourceSlots,
-    required ContentTemplate sourceContent,
-    required String targetStructureName,
-    required List<TemplateSlot> targetSlots,
-    String instruction = '',
-    bool includeExamples = true,
-    bool includeGuidance = true,
-    ExtractorConfig? config,
-  }) {
-    final cfg = config ?? const ExtractorConfig();
-    final targetFieldLines = _formatSlotList(targetSlots);
-    final scopeRule = _buildOutputScopeRule(
-      includeExamples: includeExamples,
-      includeGuidance: includeGuidance,
-    );
-
-    final system = _renderSystemTemplate(
-      cfg.migratePromptTemplate,
-      fieldList: targetFieldLines,
-      outputScopeRule: scopeRule,
-      targetDocName: targetStructureName,
-      sourceDocName: sourceStructureName,
-    );
-
-    final sourceSlotLabelMap = {
-      for (final s in sourceSlots) s.key: s.label,
-    };
-
-    // Pass full source context ( ordered by source structure slots ) so the LLM
-    // can understand the entire clinical picture and synthesize/digest it
-    // into target fields rather than doing naive key-by-key copying.
-    final sourceItems = <Map<String, dynamic>>[];
-    final visitedKeys = <String>{};
-
-    for (final s in sourceSlots) {
-      final slotContent = sourceContent.slots[s.key];
-      if (slotContent == null || slotContent.isEmpty) continue;
-      visitedKeys.add(s.key);
-      final refs = slotContent.catalogRefs.isNotEmpty
-          ? slotContent.catalogRefs
-          : [
-              for (final tag in slotContent.catalogTags)
-                CatalogMentionRef(catalogType: '', tag: tag),
-            ];
-      var guidance = _ensureCatalogTokens(
-        slotContent.guidance,
-        refs,
-        s.catalogType ?? 'diagnosis',
-      );
-      sourceItems.add({
-        'source_label': s.label,
-        if (slotContent.examples.isNotEmpty &&
-            slotContent.examples.first.trim().isNotEmpty)
-          'sample_text': slotContent.examples.first.trim(),
-        if (guidance.trim().isNotEmpty) 'writing_guidance': guidance.trim(),
-      });
-    }
-
-    for (final entry in sourceContent.slots.entries) {
-      if (visitedKeys.contains(entry.key) || entry.value.isEmpty) continue;
-      final label = sourceSlotLabelMap[entry.key] ?? entry.key;
-      final refs = entry.value.catalogRefs.isNotEmpty
-          ? entry.value.catalogRefs
-          : [
-              for (final tag in entry.value.catalogTags)
-                CatalogMentionRef(catalogType: '', tag: tag),
-            ];
-      var guidance = _ensureCatalogTokens(
-        entry.value.guidance,
-        refs,
-        'diagnosis',
-      );
-      sourceItems.add({
-        'source_label': label,
-        if (entry.value.examples.isNotEmpty &&
-            entry.value.examples.first.trim().isNotEmpty)
-          'sample_text': entry.value.examples.first.trim(),
-        if (guidance.trim().isNotEmpty) 'writing_guidance': guidance.trim(),
-      });
-    }
-
-    final userBuf = StringBuffer()
-      ..writeln('【源文书类型】：$sourceStructureName')
-      ..writeln('【目标文书类型】：$targetStructureName')
-      ..writeln('【源内容模板名称】：${sourceContent.name}')
-      ..writeln('【源模板内容（请消化理解后按「$targetStructureName」的字段要求改写重组，勿原样照抄）】：')
-      ..writeln(const JsonEncoder.withIndent('  ').convert({
-        if (sourceContent.globalGuidance.trim().isNotEmpty)
-          'source_global_guidance': sourceContent.globalGuidance.trim(),
-        'source_sections': sourceItems,
-      }));
-
-    if (instruction.trim().isNotEmpty) {
-      userBuf
-        ..writeln()
-        ..writeln('【迁移附加要求】：')
-        ..writeln(instruction.trim());
-    }
-
-    return (
-      system: system,
-      user: userBuf.toString().trim(),
-    );
-  }
-
-  static String _ensureCatalogTokens(
-    String guidance,
-    List<CatalogMentionRef> refs,
-    String fallbackCatalogType,
-  ) {
-    var result = guidance;
-    for (final ref in refs) {
-      final type = ref.catalogType.trim().isEmpty
-          ? fallbackCatalogType
-          : ref.catalogType;
-      final token = '\uFFFC[CATALOG:$type:${ref.tag}]\uFFFC';
-      if (!result.contains(token)) {
-        result = result.isEmpty ? token : '$result $token';
-      }
-    }
-    return result;
-  }
-
-  /// Preserves any CatalogMentionRef tokens from [oldGuidance] if the LLM
-  /// accidentally stripped them during refinement.
+  /// Preserves existing [CatalogMentionRef] tokens from [oldGuidance] if the
+  /// LLM accidentally dropped them during non-clearing guidance updates.
   static String preserveCatalogMentions(
       String oldGuidance, String newGuidance) {
-    if (oldGuidance.trim().isEmpty || newGuidance.trim().isEmpty) {
-      return newGuidance;
+    final normalizedNew = normalizeCatalogMentions(newGuidance);
+    if (oldGuidance.trim().isEmpty || normalizedNew.trim().isEmpty) {
+      return normalizedNew;
     }
     final oldMentions = CatalogMentionHelper.parseMentions(oldGuidance);
-    if (oldMentions.isEmpty) return newGuidance;
+    if (oldMentions.isEmpty) return normalizedNew;
 
-    var result = newGuidance;
+    var result = normalizedNew;
     for (final m in oldMentions) {
       if (!result.contains('[CATALOG:${m.catalogType}:${m.tag}]')) {
         result = '$result ${m.token}';
@@ -310,11 +217,368 @@ class ContentTemplateExtractor {
     return result.trim();
   }
 
-  /// Parses the LLM reply. Throws [FormatException] if it is not usable JSON.
-  static ExtractionResult parseResponse(
-    String raw,
-    List<TemplateSlot> slots,
+  static String _ensurePromptCatalogTokens(
+    String guidance,
+    List<CatalogMentionRef> refs,
+    String fallbackCatalogType,
   ) {
+    var result = toPromptCatalogText(guidance);
+    for (final ref in refs) {
+      final type = ref.catalogType.trim().isEmpty
+          ? fallbackCatalogType
+          : ref.catalogType;
+      final token = '[CATALOG:$type:${ref.tag}]';
+      if (!result.contains(token)) {
+        result = result.isEmpty ? token : '$result $token';
+      }
+    }
+    return result;
+  }
+
+  static String _formatSlotList(
+    List<TemplateSlot> allSlots, {
+    String? focusSlotKey,
+  }) {
+    final buf = StringBuffer();
+    for (final s in allSlots) {
+      buf.write('- ${s.key}：${s.label}（${_typeLabel(s.type)}');
+      if (s.required) buf.write('，必填');
+      if (s.defaultValue != null && s.defaultValue!.trim().isNotEmpty) {
+        buf.write('，默认值：${s.defaultValue!.trim()}');
+      }
+      if (s.options != null && s.options!.isNotEmpty) {
+        buf.write('，选项：${s.options!.join('/')}');
+      }
+      if (s.catalogType != null && s.catalogType!.trim().isNotEmpty) {
+        buf.write('，关联词库：${s.catalogType}');
+      }
+      if (s.condition != null) {
+        buf.write('，条件显示：依赖 ${s.condition!.field}');
+      }
+      if (focusSlotKey != null) {
+        buf.write(s.key == focusSlotKey ? '，[本次仅允许修改此字段]' : '，[只读上下文]');
+      }
+      buf.writeln('）');
+    }
+    return buf.toString().trimRight();
+  }
+
+  static String _renderSystemTemplate(
+    String template, {
+    required String targetDocName,
+    required String templateName,
+    required String fieldList,
+  }) {
+    final safeTemplateName =
+        templateName.trim().isEmpty ? '（未命名）' : templateName.trim();
+    var out = template
+        .replaceAll('{target_doc_name}', targetDocName)
+        .replaceAll('{template_name}', safeTemplateName);
+
+    if (out.contains('{field_list}')) {
+      out = out.replaceAll('{field_list}', fieldList);
+    } else {
+      out = '$out\n\n【目标文书字段规格】：\n$fieldList';
+    }
+    return out.trim();
+  }
+
+  static Map<String, String> _decodeRecordValues(String? rawJson) {
+    if (rawJson == null || rawJson.trim().isEmpty) return const {};
+    try {
+      final decoded = jsonDecode(rawJson);
+      if (decoded is Map) {
+        return {
+          for (final e in decoded.entries)
+            e.key.toString(): e.value?.toString() ?? '',
+        };
+      }
+    } catch (_) {}
+    return const {};
+  }
+
+  static Map<String, String> _slotLabelsFromMeta(Message record) {
+    final map = <String, String>{};
+    for (final s in record.recordMeta?.slotSnapshots ?? const []) {
+      final k = s['key']?.toString();
+      final l = s['label']?.toString();
+      if (k != null && k.isNotEmpty) {
+        map[k] = (l != null && l.isNotEmpty) ? l : k;
+      }
+    }
+    return map;
+  }
+
+  static Map<String, dynamic> _serializeAttachment(
+    TemplateAiAttachment att, {
+    required String targetStructureId,
+  }) {
+    switch (att) {
+      case TextSampleAttachment():
+        return {
+          'type': 'text_reference',
+          'title': att.title,
+          'content': att.text.trim(),
+        };
+
+      case TemplateRefAttachment():
+        final sourceSlots = att.structure.sortedSlots;
+        final labelMap = {for (final s in sourceSlots) s.key: s.label};
+        final visited = <String>{};
+        final sections = <Map<String, dynamic>>[];
+
+        void addSlot(String key, String label, SlotContent sc, String fallbackCat) {
+          final cleanExamples = sc.examples
+              .map((e) => e.trim())
+              .where((e) => e.isNotEmpty)
+              .toList();
+          final refs = sc.catalogRefs.isNotEmpty
+              ? sc.catalogRefs
+              : [
+                  for (final tag in sc.catalogTags)
+                    CatalogMentionRef(catalogType: '', tag: tag),
+                ];
+          final guidance = _ensurePromptCatalogTokens(
+            sc.guidance,
+            refs,
+            fallbackCat,
+          ).trim();
+          if (cleanExamples.isEmpty && guidance.isEmpty) return;
+          sections.add({
+            'source_key': key,
+            'source_label': label,
+            if (cleanExamples.isNotEmpty) 'examples': cleanExamples,
+            if (guidance.isNotEmpty) 'guidance': guidance,
+          });
+        }
+
+        for (final s in sourceSlots) {
+          final sc = att.content.slots[s.key];
+          if (sc == null || sc.isEmpty) continue;
+          visited.add(s.key);
+          addSlot(s.key, s.label, sc, s.catalogType ?? 'diagnosis');
+        }
+        for (final e in att.content.slots.entries) {
+          if (visited.contains(e.key) || e.value.isEmpty) continue;
+          addSlot(e.key, labelMap[e.key] ?? e.key, e.value, 'diagnosis');
+        }
+
+        return {
+          'type': 'content_template_reference',
+          'same_structure': att.structure.id == targetStructureId,
+          'source_doc_name': att.structure.name,
+          'source_template_name': att.content.name,
+          if (att.content.globalGuidance.trim().isNotEmpty)
+            'source_global_guidance':
+                toPromptCatalogText(att.content.globalGuidance.trim()),
+          'source_sections': sections,
+        };
+
+      case StarredRecordAttachment():
+        final values = _decodeRecordValues(att.record.recordJson);
+        final labels = _slotLabelsFromMeta(att.record);
+        return {
+          'type': 'starred_document',
+          'title': att.displayTitle,
+          'source_doc_name': att.record.recordMeta?.templateName ?? '',
+          'fields': [
+            for (final e in values.entries)
+              if (e.value.trim().isNotEmpty)
+                {
+                  'key': e.key,
+                  'label': labels[e.key] ?? e.key,
+                  'content': e.value.trim(),
+                },
+          ],
+        };
+
+      case ReviewFeedbackAttachment():
+        final finalVals = _decodeRecordValues(att.record.recordJson);
+        final aiOrig = att.record.recordMeta?.aiOriginalValues ?? const {};
+        final labels = _slotLabelsFromMeta(att.record);
+        final allKeys = {...aiOrig.keys, ...finalVals.keys};
+        final editedDiffs = <Map<String, dynamic>>[];
+        final unchangedFields = <Map<String, dynamic>>[];
+
+        for (final k in allKeys) {
+          final orig = (aiOrig[k] ?? '').trim();
+          final fin = (finalVals[k] ?? '').trim();
+          if (orig.isEmpty && fin.isEmpty) continue;
+          final label = labels[k] ?? k;
+          if (orig != fin) {
+            editedDiffs.add({
+              'key': k,
+              'label': label,
+              'ai_original': orig,
+              'user_final': fin,
+            });
+          } else {
+            unchangedFields.add({
+              'key': k,
+              'label': label,
+              'final_content': fin,
+            });
+          }
+        }
+
+        return {
+          'type': 'review_edit_feedback',
+          'title': att.displayTitle,
+          'source_doc_name': att.record.recordMeta?.templateName ?? '',
+          'edited_fields_diff': editedDiffs,
+          if (unchangedFields.isNotEmpty)
+            'unchanged_approved_fields': unchangedFields,
+        };
+    }
+  }
+
+  /// Builds the system + user prompts for one conversational turn.
+  static ({String system, String user}) buildAssistantPrompt({
+    required Template targetStructure,
+    required String templateName,
+    required String currentGlobalGuidance,
+    required Map<String, TemplateSlotDraft> currentFields,
+    required String userMessage,
+    List<TemplateAiAttachment> attachments = const [],
+    String? focusSlotKey,
+    ExtractorConfig? config,
+  }) {
+    final cfg = config ?? const ExtractorConfig();
+    final allSlots = targetStructure.sortedSlots;
+    final fieldList = _formatSlotList(allSlots, focusSlotKey: focusSlotKey);
+    final system = _renderSystemTemplate(
+      cfg.assistantPromptTemplate,
+      targetDocName: targetStructure.name,
+      templateName: templateName,
+      fieldList: fieldList,
+    );
+
+    final filledFieldsJson = <String, dynamic>{};
+    for (final s in allSlots) {
+      final draft = currentFields[s.key];
+      if (draft == null || draft.isEmpty) continue;
+      final cleanEx = draft.examples
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      final cleanG = toPromptCatalogText(draft.guidance.trim());
+      filledFieldsJson[s.key] = {
+        'label': s.label,
+        if (cleanG.isNotEmpty) 'guidance': cleanG,
+        if (cleanEx.isNotEmpty) 'examples': cleanEx,
+      };
+    }
+
+    final hasCanvasContent =
+        currentGlobalGuidance.trim().isNotEmpty || filledFieldsJson.isNotEmpty;
+
+    final userBuf = StringBuffer();
+    if (hasCanvasContent) {
+      userBuf
+        ..writeln('【当前模板画布内容（完整状态）】：')
+        ..writeln(const JsonEncoder.withIndent('  ').convert({
+          'template_name': templateName.trim(),
+          if (currentGlobalGuidance.trim().isNotEmpty)
+            'global_guidance': toPromptCatalogText(currentGlobalGuidance.trim()),
+          'fields': filledFieldsJson,
+        }))
+        ..writeln();
+    } else {
+      userBuf
+        ..writeln(
+            '【当前模板画布内容】：（当前为空白模板${templateName.trim().isNotEmpty ? "，名称：${templateName.trim()}" : ""}）')
+        ..writeln();
+    }
+
+    if (focusSlotKey != null) {
+      final focusSlot =
+          allSlots.where((s) => s.key == focusSlotKey).firstOrNull;
+      final label = focusSlot?.label ?? focusSlotKey;
+      userBuf
+        ..writeln('【本次聚焦字段】：仅允许修改 `$focusSlotKey`（$label），其余字段仅供上下文参考，严禁输出。')
+        ..writeln();
+    }
+
+    if (attachments.isNotEmpty) {
+      final serialized = [
+        for (final att in attachments)
+          _serializeAttachment(att, targetStructureId: targetStructure.id),
+      ];
+      userBuf
+        ..writeln('【用户本次附加的参考材料】：')
+        ..writeln(const JsonEncoder.withIndent('  ').convert(serialized))
+        ..writeln();
+    }
+
+    final cleanMsg = userMessage.trim();
+    userBuf
+      ..writeln('【用户本轮消息】：')
+      ..writeln(cleanMsg.isNotEmpty
+          ? cleanMsg
+          : '请结合所附参考材料与当前模板状态，给出合理的模板生成或调整方案。');
+
+    return (system: system, user: userBuf.toString().trim());
+  }
+
+  /// Builds a flexible JSON Schema for structured response enforcement.
+  static Map<String, dynamic> buildResponseSchema(
+      List<TemplateSlot> editableSlots) {
+    final slotProps = <String, dynamic>{};
+    for (final s in editableSlots) {
+      slotProps[s.key] = {
+        'type': ['object', 'null'],
+        'description': '${s.label} (${_typeLabel(s.type)})',
+        'properties': {
+          'guidance': {
+            'type': ['string', 'null'],
+            'description': '新撰写要求；清空传 "$clearSentinel"；不改省略或 null',
+          },
+          'examples': {
+            'type': ['array', 'null'],
+            'items': {'type': 'string'},
+            'description': '新示范文本数组（1~3条）；清空传 []；不改省略或 null',
+          },
+        },
+        'additionalProperties': false,
+      };
+    }
+
+    return {
+      'name': 'content_template_assistant_turn',
+      'strict': false,
+      'schema': {
+        'type': 'object',
+        'properties': {
+          'reply': {
+            'type': 'string',
+            'description': '给用户的简明回复、修改说明或冲突确认提示',
+          },
+          'suggested_name': {
+            'type': 'string',
+            'description': '若模板尚未命名时建议的简短名称，否则空串',
+          },
+          'global_guidance': {
+            'type': ['string', 'null'],
+            'description': '新全文撰写要求；清空传 "$clearSentinel"；不改省略或 null',
+          },
+          'fields': {
+            'type': 'object',
+            'properties': slotProps,
+            'additionalProperties': false,
+          },
+        },
+        'required': ['reply', 'fields'],
+        'additionalProperties': false,
+      },
+    };
+  }
+
+  /// Parses an assistant JSON turn response into [TemplateAiResult].
+  static TemplateAiResult parseAssistantResponse(
+    String raw,
+    List<TemplateSlot> editableSlots, {
+    Map<String, TemplateSlotDraft> currentFields = const {},
+  }) {
     final start = raw.indexOf('{');
     final end = raw.lastIndexOf('}');
     if (start < 0 || end <= start) {
@@ -325,159 +589,170 @@ class ContentTemplateExtractor {
       throw const FormatException('模型返回的 JSON 不是对象');
     }
 
-    final validKeys = slots.map((s) => s.key).toSet();
-    final fields = <String, ExtractedField>{};
+    final reply = _asText(
+      decoded['reply'] ?? decoded['summary'] ?? decoded['message'],
+    );
+    final suggestedName = _asText(decoded['suggested_name']);
+
+    String? globalGuidance;
+    var clearGlobalGuidance = false;
+    final rawGlobal = decoded['global_guidance'];
+    if (rawGlobal != null) {
+      final text = _asText(rawGlobal);
+      if (text == clearSentinel) {
+        clearGlobalGuidance = true;
+      } else if (text.isNotEmpty) {
+        globalGuidance = normalizeCatalogMentions(text);
+      }
+    }
+
+    final validKeys = editableSlots.map((s) => s.key).toSet();
+    final fields = <String, TemplateFieldPatch>{};
     final rawFields = decoded['fields'];
     if (rawFields is Map) {
       for (final e in rawFields.entries) {
         final key = e.key.toString();
         if (!validKeys.contains(key)) continue;
         final v = e.value;
+        if (v == null) continue;
+
+        final oldG = currentFields[key]?.guidance ?? '';
         if (v is Map) {
-          final f = ExtractedField(
-            text: _asText(v['text']),
-            guidance: _asText(v['guidance']),
+          String? guidance;
+          var clearGuidance = false;
+          if (v.containsKey('guidance') && v['guidance'] != null) {
+            final gText = _asText(v['guidance']);
+            if (gText == clearSentinel) {
+              clearGuidance = true;
+            } else if (gText.isNotEmpty) {
+              guidance = preserveCatalogMentions(oldG, gText);
+            }
+          }
+
+          List<String>? examples;
+          var clearExamples = false;
+          if (v.containsKey('examples') && v['examples'] != null) {
+            final rawEx = v['examples'];
+            if (rawEx is List) {
+              final list = rawEx
+                  .map(_asText)
+                  .where((s) => s.isNotEmpty)
+                  .toList();
+              if (list.isEmpty) {
+                clearExamples = true;
+              } else {
+                examples = list;
+              }
+            } else {
+              final single = _asText(rawEx);
+              if (single == clearSentinel) {
+                clearExamples = true;
+              } else if (single.isNotEmpty) {
+                examples = [single];
+              }
+            }
+          } else if (v.containsKey('text') && v['text'] != null) {
+            // Backward compatibility if a model emits legacy "text" key.
+            final tText = _asText(v['text']);
+            if (tText == clearSentinel) {
+              clearExamples = true;
+            } else if (tText.isNotEmpty) {
+              examples = [tText];
+            }
+          }
+
+          final patch = TemplateFieldPatch(
+            guidance: guidance,
+            clearGuidance: clearGuidance,
+            examples: examples,
+            clearExamples: clearExamples,
           );
-          if (!f.isEmpty) fields[key] = f;
-        } else if (v != null) {
-          // Tolerate a bare string value.
-          final f = ExtractedField(text: _asText(v));
-          if (!f.isEmpty) fields[key] = f;
+          if (!patch.isEmpty) {
+            fields[key] = patch;
+          }
+        } else {
+          final bare = _asText(v);
+          if (bare.isNotEmpty) {
+            fields[key] = TemplateFieldPatch(examples: [bare]);
+          }
         }
       }
     }
 
-    return ExtractionResult(
+    return TemplateAiResult(
+      reply: reply,
+      suggestedName: suggestedName,
+      globalGuidance: globalGuidance,
+      clearGlobalGuidance: clearGlobalGuidance,
       fields: fields,
-      globalGuidance: _asText(decoded['global_guidance']),
     );
   }
 
-  Future<ExtractionResult> _runWithRetry({
-    required ({String system, String user}) prompt,
-    required List<TemplateSlot> slots,
+  /// Sends one turn to the LLM with multi-turn history, JSON schema,
+  /// streaming callback, and cancellation support.
+  Future<TemplateAiResult> assist({
+    required Template targetStructure,
+    required String templateName,
+    required String currentGlobalGuidance,
+    required Map<String, TemplateSlotDraft> currentFields,
+    required String userMessage,
+    List<TemplateAiAttachment> attachments = const [],
+    List<TemplateChatTurn> history = const [],
+    String? focusSlotKey,
+    ExtractorConfig? config,
+    CancelToken? cancelToken,
+    void Function(String chunk, String accumulated)? onChunk,
   }) async {
+    final allSlots = targetStructure.sortedSlots;
+    final editableSlots = focusSlotKey == null
+        ? allSlots
+        : allSlots.where((s) => s.key == focusSlotKey).toList();
+
+    final prompt = buildAssistantPrompt(
+      targetStructure: targetStructure,
+      templateName: templateName,
+      currentGlobalGuidance: currentGlobalGuidance,
+      currentFields: currentFields,
+      userMessage: userMessage,
+      attachments: attachments,
+      focusSlotKey: focusSlotKey,
+      config: config,
+    );
+
+    final historyMessages = <Map<String, String>>[
+      for (final turn in history)
+        if (turn.promptText.trim().isNotEmpty)
+          {'role': turn.role, 'content': turn.promptText.trim()},
+    ];
+
+    final schema = buildResponseSchema(editableSlots);
     FormatException? lastError;
+
     for (var attempt = 0; attempt < 2; attempt++) {
+      final effectiveUser = attempt == 0
+          ? prompt.user
+          : '${prompt.user}\n\n【格式纠正】：上一次输出无法解析为 JSON（${lastError?.message ?? "格式错误"}），请严格只输出一个合法 JSON 对象，勿附带任何解释或 Markdown 围栏。';
       final raw = await _api.chatCompletion(
         systemPrompt: prompt.system,
-        userPrompt: prompt.user,
+        userPrompt: effectiveUser,
+        historyMessages: historyMessages.isEmpty ? null : historyMessages,
+        jsonMode: true,
+        jsonSchema: schema,
+        cancelToken: cancelToken,
+        onChunk: onChunk,
       );
       try {
-        return parseResponse(raw, slots);
+        return parseAssistantResponse(
+          raw,
+          editableSlots,
+          currentFields: currentFields,
+        );
       } on FormatException catch (e) {
         lastError = e;
       }
     }
-    throw lastError ?? const FormatException('解析失败');
-  }
 
-  /// Legacy method: delegates to [refine].
-  Future<ExtractionResult> extract({
-    required List<TemplateSlot> slots,
-    required String record,
-    ExtractorConfig? config,
-  }) async {
-    return refine(
-      slots: slots,
-      sampleRecord: record,
-      config: config,
-    );
-  }
-
-  /// Calls the LLM to refine/supplement the current template state using
-  /// a reference record and/or user instructions.
-  Future<ExtractionResult> refine({
-    required List<TemplateSlot> slots,
-    String targetStructureName = '当前文书',
-    String currentGlobalGuidance = '',
-    Map<String, ExtractedField> currentFields = const {},
-    String sampleRecord = '',
-    String instruction = '',
-    bool includeExamples = true,
-    bool includeGuidance = true,
-    ExtractorConfig? config,
-  }) async {
-    final cfg = config ?? const ExtractorConfig();
-    final prompt = buildRefinePrompt(
-      slots: slots,
-      targetStructureName: targetStructureName,
-      currentGlobalGuidance: currentGlobalGuidance,
-      currentFields: currentFields,
-      sampleRecord: sampleRecord,
-      instruction: instruction,
-      includeExamples: includeExamples,
-      includeGuidance: includeGuidance,
-      config: cfg,
-    );
-    final res = await _runWithRetry(
-      prompt: prompt,
-      slots: slots,
-    );
-
-    final filteredFields = <String, ExtractedField>{};
-    for (final entry in res.fields.entries) {
-      final oldG = currentFields[entry.key]?.guidance ?? '';
-      final newG = includeGuidance
-          ? preserveCatalogMentions(oldG, entry.value.guidance)
-          : '';
-      final newT = includeExamples ? entry.value.text : '';
-      final f = ExtractedField(text: newT, guidance: newG);
-      if (!f.isEmpty) {
-        filteredFields[entry.key] = f;
-      }
-    }
-
-    return ExtractionResult(
-      fields: filteredFields,
-      globalGuidance: includeGuidance ? res.globalGuidance : '',
-    );
-  }
-
-  /// Calls the LLM to migrate a content template from another structure.
-  Future<ExtractionResult> migrate({
-    required String sourceStructureName,
-    required List<TemplateSlot> sourceSlots,
-    required ContentTemplate sourceContent,
-    required String targetStructureName,
-    required List<TemplateSlot> targetSlots,
-    String instruction = '',
-    bool includeExamples = true,
-    bool includeGuidance = true,
-    ExtractorConfig? config,
-  }) async {
-    final cfg = config ?? const ExtractorConfig();
-    final prompt = buildMigratePrompt(
-      sourceStructureName: sourceStructureName,
-      sourceSlots: sourceSlots,
-      sourceContent: sourceContent,
-      targetStructureName: targetStructureName,
-      targetSlots: targetSlots,
-      instruction: instruction,
-      includeExamples: includeExamples,
-      includeGuidance: includeGuidance,
-      config: cfg,
-    );
-    final res = await _runWithRetry(
-      prompt: prompt,
-      slots: targetSlots,
-    );
-
-    final filteredFields = <String, ExtractedField>{};
-    for (final entry in res.fields.entries) {
-      final f = ExtractedField(
-        text: includeExamples ? entry.value.text : '',
-        guidance: includeGuidance ? entry.value.guidance : '',
-      );
-      if (!f.isEmpty) {
-        filteredFields[entry.key] = f;
-      }
-    }
-
-    return ExtractionResult(
-      fields: filteredFields,
-      globalGuidance: includeGuidance ? res.globalGuidance : '',
-    );
+    throw lastError ?? const FormatException('模型返回解析失败');
   }
 
   static String _asText(dynamic v) {

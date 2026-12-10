@@ -206,9 +206,11 @@ final routerProvider = Provider<GoRouter>((ref) {
         builder: (context, state) {
           final id = state.pathParameters['id']!;
           final migrateFromId = state.uri.queryParameters['migrateFrom'];
+          final fromRecordId = state.uri.queryParameters['fromRecord'];
           return ContentTemplateEditorPage(
             structureTemplateId: id,
             initialMigrateFromId: migrateFromId,
+            initialFromRecordMessageId: fromRecordId,
           );
         },
       ),
@@ -218,8 +220,12 @@ final routerProvider = Provider<GoRouter>((ref) {
         builder: (context, state) {
           final sid = state.pathParameters['sid']!;
           final cid = state.pathParameters['cid']!;
+          final feedbackRecordId = state.uri.queryParameters['feedbackRecord'];
           return ContentTemplateEditorPage(
-              structureTemplateId: sid, contentTemplateId: cid);
+            structureTemplateId: sid,
+            contentTemplateId: cid,
+            initialFeedbackMessageId: feedbackRecordId,
+          );
         },
       ),
       GoRoute(

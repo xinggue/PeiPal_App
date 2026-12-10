@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:peipal/presentation/widgets/common/app_toast.dart';
 import 'package:peipal/presentation/widgets/common/app_sheet.dart';
 import 'package:peipal/presentation/widgets/common/unsaved_changes_guard.dart';
@@ -11,6 +12,7 @@ import '../../../domain/generation/generation_log.dart';
 import '../../../domain/generation/generation_result.dart';
 import '../../../domain/generation/record_validator.dart';
 import '../../../data/services/ble/character_sanitizer.dart';
+import '../../../domain/models/content_template.dart';
 import '../../../domain/models/favorite_diagnosis.dart';
 import '../../../domain/models/message.dart';
 import '../../../domain/models/patient.dart';
@@ -57,6 +59,7 @@ class _RecordReviewPageState extends ConsumerState<RecordReviewPage> {
   Message? _message;
   Patient? _patient;
   Template? _template;
+  ContentTemplate? _linkedContentTemplate;
   GenerationLog? _genLog;
 
   bool _isLoading = true;
@@ -131,9 +134,14 @@ class _RecordReviewPageState extends ConsumerState<RecordReviewPage> {
     final patient = await patientRepo.getById(widget.patientId);
     final log = await logRepo.getByMessageId(widget.messageId);
     Template? template;
+    ContentTemplate? linkedCt;
 
     if (msg != null && msg.templateId != null) {
       template = await tmplRepo.getById(msg.templateId!);
+    }
+    final ctId = msg?.recordMeta?.contentTemplateId;
+    if (ctId != null && ctId.isNotEmpty) {
+      linkedCt = await ref.read(contentTemplateRepositoryProvider).getById(ctId);
     }
 
     if (msg != null && mounted) {
@@ -200,6 +208,7 @@ class _RecordReviewPageState extends ConsumerState<RecordReviewPage> {
       _recomputeValidationCache();
 
       _template = template;
+      _linkedContentTemplate = linkedCt;
 
       setState(() {
         _message = msg;
@@ -480,6 +489,208 @@ class _RecordReviewPageState extends ConsumerState<RecordReviewPage> {
     );
   }
 
+  Future<void> _handleStarTap() async {
+    final msg = _message;
+    if (msg == null) return;
+    final isStarred = msg.recordMeta?.isStarred == true;
+    if (!isStarred) {
+      final updated = await ref.read(messageRepositoryProvider).updateRecordStar(
+            msg.id,
+            isStarred: true,
+          );
+      if (!mounted || updated == null) return;
+      setState(() => _message = updated);
+      ref.invalidate(starredRecordsProvider);
+      ref.invalidate(messagesProvider(widget.patientId));
+      showAppToast(context, '已收藏文书，再次点击星标可添加备注或取消');
+      return;
+    }
+
+    final action = await showAppSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.edit_note_outlined),
+              title: const Text('编辑收藏备注'),
+              subtitle: (msg.recordMeta?.starNote?.isNotEmpty == true)
+                  ? Text(msg.recordMeta!.starNote!)
+                  : null,
+              onTap: () => Navigator.pop(ctx, 'note'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.star_outline_rounded, color: Colors.red),
+              title: const Text('取消收藏', style: TextStyle(color: Colors.red)),
+              onTap: () => Navigator.pop(ctx, 'unstar'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+
+    if (action == 'unstar') {
+      final updated = await ref.read(messageRepositoryProvider).updateRecordStar(
+            msg.id,
+            isStarred: false,
+          );
+      if (!mounted || updated == null) return;
+      setState(() => _message = updated);
+      ref.invalidate(starredRecordsProvider);
+      ref.invalidate(messagesProvider(widget.patientId));
+      showAppToast(context, '已取消收藏');
+    } else if (action == 'note') {
+      final ctrl = TextEditingController(text: msg.recordMeta?.starNote ?? '');
+      final note = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('收藏备注'),
+          content: TextField(
+            controller: ctrl,
+            autofocus: true,
+            decoration: const InputDecoration(
+              hintText: '例如：结肠息肉常规写法',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              child: const Text('保存'),
+            ),
+          ],
+        ),
+      );
+      WidgetsBinding.instance.addPostFrameCallback((_) => ctrl.dispose());
+      if (note == null || !mounted) return;
+      final updated = await ref.read(messageRepositoryProvider).updateRecordStar(
+            msg.id,
+            isStarred: true,
+            starNote: note,
+          );
+      if (!mounted || updated == null) return;
+      setState(() => _message = updated);
+      ref.invalidate(starredRecordsProvider);
+      ref.invalidate(messagesProvider(widget.patientId));
+      showAppToast(context, '已更新收藏备注');
+    }
+  }
+
+  Future<void> _openLinkedTemplate({bool withFeedback = false}) async {
+    final tmpl = _template;
+    final ct = _linkedContentTemplate;
+    final msg = _message;
+    if (tmpl == null || ct == null || msg == null) return;
+    if (withFeedback && _isDirty) {
+      final saved = await _save(showFeedback: false);
+      if (!saved || !mounted) return;
+    }
+    final uri = withFeedback
+        ? '/templates/${tmpl.id}/content/${ct.id}/edit?feedbackRecord=${msg.id}'
+        : '/templates/${tmpl.id}/content/${ct.id}/edit';
+    context.push(uri);
+  }
+
+  Future<void> _saveRecordAsNewTemplate() async {
+    final tmpl = _template;
+    final msg = _message;
+    if (tmpl == null || msg == null) return;
+    if (_isDirty) {
+      final saved = await _save(showFeedback: false);
+      if (!saved || !mounted) return;
+    }
+    context.push('/templates/${tmpl.id}/content/new?fromRecord=${msg.id}');
+  }
+
+  Widget _buildTemplateProvenanceBar(bool isAiRestricted) {
+    final tmpl = _template;
+    if (_isTemplateMissing || tmpl == null) return const SizedBox.shrink();
+    final cs = Theme.of(context).colorScheme;
+    final meta = _message?.recordMeta;
+    final ctName = _linkedContentTemplate?.name ??
+        meta?.contentTemplateName ??
+        '未使用';
+    final hasLiveCt = _linkedContentTemplate != null;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.45)),
+      ),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        alignment: WrapAlignment.spaceBetween,
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(6),
+            onTap: hasLiveCt ? () => _openLinkedTemplate() : null,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.folder_special_outlined,
+                  size: 15,
+                  color: hasLiveCt ? cs.primary : cs.onSurfaceVariant,
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  '内容模板：$ctName',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                    color: hasLiveCt ? cs.primary : cs.onSurfaceVariant,
+                  ),
+                ),
+                if (hasLiveCt)
+                  Icon(Icons.chevron_right, size: 15, color: cs.primary),
+              ],
+            ),
+          ),
+          if (!isAiRestricted)
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (hasLiveCt)
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () => _openLinkedTemplate(withFeedback: true),
+                    child: const Text('更新此模板', style: TextStyle(fontSize: 12)),
+                  ),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: _saveRecordAsNewTemplate,
+                  child: const Text('存为新模板', style: TextStyle(fontSize: 12)),
+                ),
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
   /// 构建 Markdown 行内代码块风格 (Code Badge) 的字符微卡片
   Widget _buildCodeChip(String char, {bool isLarge = false}) {
     return Container(
@@ -533,6 +744,18 @@ class _RecordReviewPageState extends ConsumerState<RecordReviewPage> {
       appBar: AppBar(
         title: Text('审阅文书 · $_effectiveTemplateName'),
         actions: [
+          IconButton(
+            tooltip: _message?.recordMeta?.isStarred == true ? '已收藏' : '收藏文书',
+            icon: Icon(
+              _message?.recordMeta?.isStarred == true
+                  ? Icons.star_rounded
+                  : Icons.star_border_rounded,
+              color: _message?.recordMeta?.isStarred == true
+                  ? Colors.amber.shade700
+                  : null,
+            ),
+            onPressed: _handleStarTap,
+          ),
           if (_genLog != null)
             TextButton.icon(
               icon: const Icon(Icons.receipt_long_outlined, size: 18),
@@ -545,6 +768,7 @@ class _RecordReviewPageState extends ConsumerState<RecordReviewPage> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 80),
         children: [
+          _buildTemplateProvenanceBar(isAiRestricted),
           if (_isCorruptedJson)
             Container(
               padding: const EdgeInsets.all(12),

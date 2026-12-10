@@ -26,6 +26,15 @@ class RecordMeta {
   /// 明确被生成或有效填入的字段集合（用于后续过滤未填写的空/默认槽位，以及子集生成字段辨识）。
   final List<String> activeSlotKeys;
 
+  /// 是否已收藏为本地参考文书（仅存于本地，不随模板包外发）。
+  final bool isStarred;
+
+  /// 收藏备注名（如“肠息肉常规写法”），便于引用时快速辨识。
+  final String? starNote;
+
+  /// 收藏时间。
+  final DateTime? starredAt;
+
   const RecordMeta({
     this.templateName,
     this.templateVersion,
@@ -40,6 +49,9 @@ class RecordMeta {
     this.slotSnapshots = const [],
     this.aiOriginalValues = const {},
     this.activeSlotKeys = const [],
+    this.isStarred = false,
+    this.starNote,
+    this.starredAt,
   });
 
   Map<String, dynamic> toJson() => {
@@ -58,6 +70,10 @@ class RecordMeta {
         if (aiOriginalValues.isNotEmpty)
           'ai_original_values': aiOriginalValues,
         if (activeSlotKeys.isNotEmpty) 'active_slot_keys': activeSlotKeys,
+        if (isStarred) 'is_starred': true,
+        if (starNote != null && starNote!.trim().isNotEmpty)
+          'star_note': starNote!.trim(),
+        if (starredAt != null) 'starred_at': starredAt!.toIso8601String(),
       };
 
   factory RecordMeta.fromJson(Map<String, dynamic> j) => RecordMeta(
@@ -88,6 +104,13 @@ class RecordMeta {
                 ?.map((e) => e.toString())
                 .toList() ??
             const [],
+        isStarred: j['is_starred'] as bool? ?? false,
+        starNote: (j['star_note'] as String?)?.trim().isEmpty == true
+            ? null
+            : j['star_note'] as String?,
+        starredAt: j['starred_at'] != null
+            ? DateTime.tryParse(j['starred_at'].toString())
+            : null,
       );
 
   RecordMeta copyWith({
@@ -104,6 +127,11 @@ class RecordMeta {
     List<Map<String, dynamic>>? slotSnapshots,
     Map<String, String>? aiOriginalValues,
     List<String>? activeSlotKeys,
+    bool? isStarred,
+    String? starNote,
+    bool clearStarNote = false,
+    DateTime? starredAt,
+    bool clearStarredAt = false,
   }) {
     return RecordMeta(
       templateName: templateName ?? this.templateName,
@@ -119,6 +147,9 @@ class RecordMeta {
       slotSnapshots: slotSnapshots ?? this.slotSnapshots,
       aiOriginalValues: aiOriginalValues ?? this.aiOriginalValues,
       activeSlotKeys: activeSlotKeys ?? this.activeSlotKeys,
+      isStarred: isStarred ?? this.isStarred,
+      starNote: clearStarNote ? null : (starNote ?? this.starNote),
+      starredAt: clearStarredAt ? null : (starredAt ?? this.starredAt),
     );
   }
 

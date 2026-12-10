@@ -534,6 +534,19 @@ final extractorConfigProvider =
   return ExtractorConfigNotifier(ref.read(settingsRepositoryProvider));
 });
 
+/// 全部已收藏文书（用于生成向导与内容模板编辑页的 @ 引用）。
+final starredRecordsProvider = FutureProvider<List<Message>>((ref) async {
+  return ref.read(messageRepositoryProvider).getStarredRecords();
+});
+
+/// 反查由指定内容模板生成的历史文书列表。
+final recordsByContentTemplateProvider =
+    FutureProvider.family<List<Message>, String>((ref, contentTemplateId) async {
+  return ref
+      .read(messageRepositoryProvider)
+      .getRecordsByContentTemplate(contentTemplateId);
+});
+
 class ExtractorConfigNotifier extends StateNotifier<ExtractorConfig> {
   final SettingsRepository _repo;
 

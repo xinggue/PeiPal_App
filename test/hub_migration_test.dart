@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -33,7 +34,7 @@ final content = ContentTemplate(
   structureTemplateId: source.id,
   name: '云端内容',
   slots: {
-    'source-result': SlotContent(examples: ['运行正常']),
+    'source-result': const SlotContent(examples: ['运行正常']),
   },
 );
 
@@ -65,22 +66,30 @@ class _Settings implements SettingsRepository {
 class _Extractor implements ContentTemplateExtractor {
   String? receivedSource;
   String? receivedTarget;
+
   @override
-  Future<ExtractionResult> migrate({
-    required String sourceStructureName,
-    required List<TemplateSlot> sourceSlots,
-    required ContentTemplate sourceContent,
-    required String targetStructureName,
-    required List<TemplateSlot> targetSlots,
-    String instruction = '',
-    bool includeExamples = true,
-    bool includeGuidance = true,
+  Future<TemplateAiResult> assist({
+    required Template targetStructure,
+    required String templateName,
+    required String currentGlobalGuidance,
+    required Map<String, TemplateSlotDraft> currentFields,
+    required String userMessage,
+    List<TemplateAiAttachment> attachments = const [],
+    List<TemplateChatTurn> history = const [],
+    String? focusSlotKey,
     ExtractorConfig? config,
+    CancelToken? cancelToken,
+    void Function(String chunk, String accumulated)? onChunk,
   }) async {
-    receivedSource = sourceContent.id;
-    receivedTarget = targetSlots.single.key;
-    return const ExtractionResult(
-      fields: {'local-result': ExtractedField(text: '迁移后的结果')},
+    final tplAtt = attachments.whereType<TemplateRefAttachment>().firstOrNull;
+    receivedSource = tplAtt?.content.id;
+    receivedTarget = targetStructure.slots.single.key;
+    return const TemplateAiResult(
+      reply: '已参照云端内容改编完成。',
+      suggestedName: '云端内容',
+      fields: {
+        'local-result': TemplateFieldPatch(examples: ['迁移后的结果']),
+      },
     );
   }
 
@@ -90,7 +99,7 @@ class _Extractor implements ContentTemplateExtractor {
 
 void main() {
   testWidgets(
-    'cloud migration uses existing migration editor and writes only the saved target content',
+    'cloud migration opens unified AI composer with pre-attached source and writes only saved target content',
     (tester) async {
       FlutterSecureStorage.setMockInitialValues({'llm_api_key': 'test-only'});
       final contents = _Contents();
@@ -141,31 +150,44 @@ void main() {
       );
       await tester.tap(find.text('open'));
       await tester.pumpAndSettle();
-      expect(find.text('迁移到「本地文书」'), findsOneWidget);
-      expect(find.text('云端内容'), findsOneWidget);
+
+      // Unified composer auto-opens with cloud template chip attached
+      expect(find.text('AI 模板助手 · 本地文书'), findsOneWidget);
+      expect(find.text('模板：云端内容'), findsOneWidget);
       expect(contents.saved, isEmpty);
-      // Cancel before generation: neither cloud source nor target is persisted.
-      Navigator.of(tester.element(find.text('迁移到「本地文书」'))).pop();
+
+      // Cancel before generation: neither cloud source nor target is persisted
+      Navigator.of(tester.element(find.text('AI 模板助手 · 本地文书'))).pop();
       await tester.pumpAndSettle();
       router.pop();
       await tester.pumpAndSettle();
       expect(contents.saved, isEmpty);
+
+      // Re-open and send
       await tester.tap(find.text('open'));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('开始智能迁移'));
-      await tester.tap(find.text('开始智能迁移'));
+      await tester.tap(find.text('发送'));
       await tester.pumpAndSettle();
+
       expect(extractor.receivedSource, content.id);
       expect(extractor.receivedTarget, 'local-result');
       expect(contents.saved, isEmpty);
-      await tester.pump(const Duration(seconds: 5));
+
+      // Close composer to inspect canvas and save
+      await tester.tap(find.text('查看变更'));
       await tester.pumpAndSettle();
+
       await tester.tap(find.text('保存'));
       await tester.pumpAndSettle();
+
       expect(contents.saved, hasLength(1));
       expect(contents.saved.single.structureTemplateId, target.id);
       expect(contents.saved.single.id, isNot(content.id));
-      expect(contents.saved.single.slots['local-result']!.examples, ['迁移后的结果']);
+      expect(contents.saved.single.fullExample, isEmpty);
+      expect(
+        contents.saved.single.slots['local-result']!.examples,
+        ['迁移后的结果'],
+      );
       await tester.pump(const Duration(seconds: 5));
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());

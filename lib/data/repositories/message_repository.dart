@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../domain/generation/generation_log.dart';
 import '../../domain/models/message.dart';
+import '../../domain/models/record_meta.dart';
 import '../../domain/models/document_parse_info.dart';
 import '../database/database_helper.dart';
 
@@ -154,6 +155,78 @@ class MessageRepository {
       where: 'id = ?',
       whereArgs: [id],
     );
+  }
+
+  /// 获取全部（或指定文书类型的）已收藏文书，按收藏时间/创建时间倒序。
+  Future<List<Message>> getStarredRecords({String? templateId}) async {
+    final db = await DatabaseHelper.database;
+    final where = templateId != null && templateId.isNotEmpty
+        ? "msg_type = 'generatedRecord' AND template_id = ? AND record_meta LIKE '%\"is_starred\":true%'"
+        : "msg_type = 'generatedRecord' AND record_meta LIKE '%\"is_starred\":true%'";
+    final maps = await db.query(
+      'messages',
+      where: where,
+      whereArgs:
+          templateId != null && templateId.isNotEmpty ? [templateId] : null,
+      orderBy: 'created_at DESC',
+    );
+    final starred = _safeMapRows(maps)
+        .where((m) => m.recordMeta?.isStarred == true)
+        .toList();
+    starred.sort((a, b) {
+      final at = a.recordMeta?.starredAt ?? a.createdAt;
+      final bt = b.recordMeta?.starredAt ?? b.createdAt;
+      return bt.compareTo(at);
+    });
+    return starred;
+  }
+
+  /// 反查由指定内容模板生成的历史文书（按时间倒序）。
+  Future<List<Message>> getRecordsByContentTemplate(
+    String contentTemplateId, {
+    int limit = 50,
+  }) async {
+    if (contentTemplateId.trim().isEmpty) return const [];
+    final db = await DatabaseHelper.database;
+    final escaped = contentTemplateId.replaceAll('"', '\\"');
+    final maps = await db.query(
+      'messages',
+      where:
+          "msg_type = 'generatedRecord' AND record_meta LIKE ?",
+      whereArgs: ['%"content_template_id":"$escaped"%'],
+      orderBy: 'created_at DESC',
+      limit: limit,
+    );
+    return _safeMapRows(maps)
+        .where((m) => m.recordMeta?.contentTemplateId == contentTemplateId)
+        .toList();
+  }
+
+  /// 更新单份已生成文书的收藏状态与备注。
+  Future<Message?> updateRecordStar(
+    String messageId, {
+    required bool isStarred,
+    String? starNote,
+  }) async {
+    final existing = await getById(messageId);
+    if (existing == null || existing.type != MessageType.generatedRecord) {
+      return null;
+    }
+    final cleanNote = starNote?.trim();
+    final baseMeta = existing.recordMeta ??
+        RecordMeta(generatedAt: existing.createdAt);
+    final nextMeta = baseMeta.copyWith(
+      isStarred: isStarred,
+      starNote: isStarred && cleanNote != null && cleanNote.isNotEmpty
+          ? cleanNote
+          : null,
+      clearStarNote: !isStarred || cleanNote == null || cleanNote.isEmpty,
+      starredAt: isStarred ? (baseMeta.starredAt ?? DateTime.now()) : null,
+      clearStarredAt: !isStarred,
+    );
+    final updated = existing.copyWith(recordMeta: nextMeta);
+    await update(updated);
+    return updated;
   }
 
   Future<void> delete(String id) async {

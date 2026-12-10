@@ -367,7 +367,8 @@ class TemplateBundleEngine {
       structureTemplateId: content.structureTemplateId,
       name: content.name,
       globalGuidance: inlineText(content.globalGuidance),
-      fullExample: inlineText(content.fullExample),
+      // 导出/发布模板包时不再外发未脱敏粘贴原文，避免隐私随模板泄露。
+      fullExample: '',
       slots: slots,
       createdAt: content.createdAt,
       updatedAt: content.updatedAt,

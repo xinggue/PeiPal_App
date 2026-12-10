@@ -35,6 +35,7 @@ class _MockApiService extends Fake implements ApiService {
   Future<String> chatCompletion({
     required String systemPrompt,
     required String userPrompt,
+    List<Map<String, String>>? historyMessages,
     bool jsonMode = true,
     Map<String, dynamic>? jsonSchema,
     String? reasoningEffortOverride,

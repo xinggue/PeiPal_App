@@ -135,6 +135,7 @@ class ApiService {
   Future<String> chatCompletion({
     required String systemPrompt,
     required String userPrompt,
+    List<Map<String, String>>? historyMessages,
     bool jsonMode = true,
     Map<String, dynamic>? jsonSchema,
     String? reasoningEffortOverride,
@@ -169,6 +170,11 @@ class ApiService {
           if (effectiveEffort.isNotEmpty) 'reasoning_effort': effectiveEffort,
           'messages': [
             {'role': 'system', 'content': systemPrompt},
+            if (historyMessages != null)
+              for (final m in historyMessages)
+                if ((m['role'] ?? '').isNotEmpty &&
+                    (m['content'] ?? '').isNotEmpty)
+                  {'role': m['role']!, 'content': m['content']!},
             {'role': 'user', 'content': userPrompt},
           ],
         };

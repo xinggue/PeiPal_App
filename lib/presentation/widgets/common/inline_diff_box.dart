@@ -9,6 +9,7 @@ enum DiffChangeKind {
   none,
   added,
   modified,
+  cleared,
 }
 
 /// Tracks a pending AI change for a single text value.
@@ -27,16 +28,63 @@ class PendingTextDiff {
     final a = afterText.trim();
     if (b == a) return DiffChangeKind.none;
     if (b.isEmpty && a.isNotEmpty) return DiffChangeKind.added;
+    if (b.isNotEmpty && a.isEmpty) return DiffChangeKind.cleared;
     return DiffChangeKind.modified;
   }
 
   bool get hasChange => kind != DiffChangeKind.none;
 }
 
+/// Tracks a pending AI change for a list of examples.
+class PendingListDiff {
+  final List<String> beforeItems;
+  final List<String> afterItems;
+
+  const PendingListDiff({
+    required this.beforeItems,
+    required this.afterItems,
+  });
+
+  List<String> get _cleanBefore =>
+      beforeItems.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+  List<String> get _cleanAfter =>
+      afterItems.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+
+  DiffChangeKind get kind {
+    final b = _cleanBefore;
+    final a = _cleanAfter;
+    if (b.length == a.length) {
+      var same = true;
+      for (var i = 0; i < b.length; i++) {
+        if (b[i] != a[i]) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return DiffChangeKind.none;
+    }
+    if (b.isEmpty && a.isNotEmpty) return DiffChangeKind.added;
+    if (b.isNotEmpty && a.isEmpty) return DiffChangeKind.cleared;
+    return DiffChangeKind.modified;
+  }
+
+  bool get hasChange => kind != DiffChangeKind.none;
+
+  String get beforePreviewText {
+    final b = _cleanBefore;
+    if (b.isEmpty) return '';
+    if (b.length == 1) return b.first;
+    return [
+      for (var i = 0; i < b.length; i++) '${i + 1}. ${b[i]}',
+    ].join('\n');
+  }
+}
+
 /// Top summary bar when there are pending AI changes in the editor.
 class DiffSummaryBanner extends StatelessWidget {
   final int addedCount;
   final int modifiedCount;
+  final int clearedCount;
   final VoidCallback onAcceptAll;
   final VoidCallback onRevertAll;
   final bool filterChangesOnly;
@@ -46,13 +94,14 @@ class DiffSummaryBanner extends StatelessWidget {
     super.key,
     required this.addedCount,
     required this.modifiedCount,
+    this.clearedCount = 0,
     required this.onAcceptAll,
     required this.onRevertAll,
     this.filterChangesOnly = false,
     this.onToggleFilterChanges,
   });
 
-  int get totalCount => addedCount + modifiedCount;
+  int get totalCount => addedCount + modifiedCount + clearedCount;
 
   @override
   Widget build(BuildContext context) {
@@ -63,7 +112,8 @@ class DiffSummaryBanner extends StatelessWidget {
 
     final parts = <String>[];
     if (addedCount > 0) parts.add('新增 $addedCount');
-    if (modifiedCount > 0) parts.add('细化 $modifiedCount');
+    if (modifiedCount > 0) parts.add('修改 $modifiedCount');
+    if (clearedCount > 0) parts.add('清空 $clearedCount');
     final detail = parts.join('，');
 
     return Container(
@@ -86,7 +136,7 @@ class DiffSummaryBanner extends StatelessWidget {
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  'AI 已更新 $totalCount 个字段（$detail）',
+                  'AI 已更新 $totalCount 项（$detail）',
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w600,
@@ -122,49 +172,29 @@ class DiffSummaryBanner extends StatelessWidget {
                 ),
             ],
           ),
-          const SizedBox(height: 6),
-          Text(
-            '可直接修改下方内容，或逐项/批量确认',
-            style: TextStyle(
-              fontSize: 11.5,
-              color: cs.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            alignment: WrapAlignment.end,
+          const SizedBox(height: 8),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
             children: [
-              SizedBox(
-                width: double.infinity,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    TextButton.icon(
-                      style: TextButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        foregroundColor: Colors.red.shade700,
-                      ),
-                      onPressed: onRevertAll,
-                      icon: const Icon(Icons.undo_rounded, size: 15),
-                      label:
-                          const Text('全部撤回', style: TextStyle(fontSize: 12.5)),
-                    ),
-                    const SizedBox(width: 6),
-                    FilledButton.icon(
-                      style: FilledButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                      ),
-                      onPressed: onAcceptAll,
-                      icon: const Icon(Icons.check_rounded, size: 15),
-                      label:
-                          const Text('全部采纳', style: TextStyle(fontSize: 12.5)),
-                    ),
-                  ],
+              TextButton.icon(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  foregroundColor: Colors.red.shade700,
                 ),
+                onPressed: onRevertAll,
+                icon: const Icon(Icons.undo_rounded, size: 15),
+                label: const Text('全部撤回', style: TextStyle(fontSize: 12.5)),
+              ),
+              const SizedBox(width: 6),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                ),
+                onPressed: onAcceptAll,
+                icon: const Icon(Icons.check_rounded, size: 15),
+                label: const Text('全部采纳', style: TextStyle(fontSize: 12.5)),
               ),
             ],
           ),
@@ -191,9 +221,18 @@ class DiffActionBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     if (kind == DiffChangeKind.none) return const SizedBox.shrink();
 
-    final isAdded = kind == DiffChangeKind.added;
-    final badgeColor = isAdded ? Colors.teal : Colors.amber.shade800;
-    final badgeLabel = isAdded ? '新增' : '已细化';
+    final badgeColor = switch (kind) {
+      DiffChangeKind.added => Colors.teal,
+      DiffChangeKind.modified => Colors.amber.shade800,
+      DiffChangeKind.cleared => Colors.red.shade700,
+      DiffChangeKind.none => Colors.grey,
+    };
+    final badgeLabel = switch (kind) {
+      DiffChangeKind.added => '新增',
+      DiffChangeKind.modified => '已修改',
+      DiffChangeKind.cleared => '已清空',
+      DiffChangeKind.none => '',
+    };
 
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -273,7 +312,7 @@ class DiffActionBadge extends StatelessWidget {
   }
 }
 
-/// Shows the previous value right above an input field when a value was modified.
+/// Shows the previous value right above an input field when a value was modified or cleared.
 class InlineBeforePreviewBox extends ConsumerStatefulWidget {
   final String beforeText;
   final String label;
