@@ -37,6 +37,7 @@ class _ScriptedApiService extends Fake implements ApiService {
     String? reasoningEffortOverride,
     CancelToken? cancelToken,
     void Function(String chunk, String accumulated)? onChunk,
+    void Function(String reasoning, String content)? onStreamDetail,
   }) async {
     final idx = callCount++;
     return handlers[idx]();

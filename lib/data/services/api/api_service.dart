@@ -116,6 +116,35 @@ class ApiService {
     return raw.replaceAll(_thinkTagPattern, '').trim();
   }
 
+  /// Splits inline `<think>...</think>` (including unclosed streaming `<think>`)
+  /// out of `rawContent` and merges it with `reasoningContent`.
+  static ({String reasoning, String content}) _splitInlineThink(
+    String reasoningContent,
+    String rawContent,
+  ) {
+    final lower = rawContent.toLowerCase();
+    final openIdx = lower.indexOf('<think>');
+    if (openIdx < 0) {
+      return (reasoning: reasoningContent, content: rawContent);
+    }
+    final closeIdx = lower.indexOf('</think>', openIdx + 7);
+    if (closeIdx < 0) {
+      final inlineThink = rawContent.substring(openIdx + 7);
+      final before = rawContent.substring(0, openIdx);
+      final merged = reasoningContent.isEmpty
+          ? inlineThink
+          : '$reasoningContent\n$inlineThink';
+      return (reasoning: merged, content: before);
+    }
+    final inlineThink = rawContent.substring(openIdx + 7, closeIdx);
+    final rest =
+        rawContent.substring(0, openIdx) + rawContent.substring(closeIdx + 8);
+    final merged = reasoningContent.isEmpty
+        ? inlineThink
+        : '$reasoningContent\n$inlineThink';
+    return (reasoning: merged, content: rest);
+  }
+
   String _parseContent(dynamic data) {
     final choices = data['choices'] as List?;
     if (choices == null || choices.isEmpty) {
@@ -141,6 +170,7 @@ class ApiService {
     String? reasoningEffortOverride,
     CancelToken? cancelToken,
     void Function(String chunk, String accumulated)? onChunk,
+    void Function(String reasoning, String content)? onStreamDetail,
   }) async {
     if (_aiDirectDisabled) {
       throw UnsupportedError('当前地区版本已停用直连大语言模型接口');
@@ -188,8 +218,8 @@ class ApiService {
           body['response_format'] = {'type': 'json_object'};
         }
 
-        // 如果调用方监听了 onChunk，且当前不是测试/假端点，优先使用流式 SSE
-        if (onChunk != null) {
+        // 如果调用方监听了 onChunk 或 onStreamDetail，优先使用流式 SSE
+        if (onChunk != null || onStreamDetail != null) {
           body['stream'] = true;
           final response = await dio.post<ResponseBody>(
             '/chat/completions',
@@ -237,13 +267,23 @@ class ApiService {
                   if (hasContent) contentBuffer.write(contentPiece);
 
                   if (hasReasoning || hasContent) {
-                    // 展示：思考 + 正文合流，保持实时滚动
-                    final displayText =
-                        '${reasoningBuffer.toString()}${contentBuffer.toString()}';
-                    onChunk(
-                      hasContent ? contentPiece : reasoningPiece ?? '',
-                      displayText,
-                    );
+                    final reasoningText = reasoningBuffer.toString();
+                    final rawContentText = contentBuffer.toString();
+                    if (onStreamDetail != null) {
+                      final split = _splitInlineThink(
+                        reasoningText,
+                        rawContentText,
+                      );
+                      onStreamDetail(split.reasoning, split.content);
+                    }
+                    if (onChunk != null) {
+                      // 展示：思考 + 正文合流，保持实时滚动
+                      final displayText = '$reasoningText$rawContentText';
+                      onChunk(
+                        hasContent ? contentPiece : reasoningPiece ?? '',
+                        displayText,
+                      );
+                    }
                   }
                 }
               }

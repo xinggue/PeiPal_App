@@ -80,6 +80,8 @@ class _Extractor implements ContentTemplateExtractor {
     ExtractorConfig? config,
     CancelToken? cancelToken,
     void Function(String chunk, String accumulated)? onChunk,
+    void Function(String reasoning, String partialReply, bool writingFields)?
+        onStreamState,
   }) async {
     final tplAtt = attachments.whereType<TemplateRefAttachment>().firstOrNull;
     receivedSource = tplAtt?.content.id;
@@ -166,15 +168,15 @@ void main() {
       // Re-open and send
       await tester.tap(find.text('open'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('发送'));
+      await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
       await tester.pumpAndSettle();
 
       expect(extractor.receivedSource, content.id);
       expect(extractor.receivedTarget, 'local-result');
       expect(contents.saved, isEmpty);
 
-      // Close composer to inspect canvas and save
-      await tester.tap(find.text('查看变更'));
+      // Collapse chat sheet back to canvas and save
+      await tester.tap(find.byIcon(Icons.keyboard_arrow_down_rounded));
       await tester.pumpAndSettle();
 
       await tester.tap(find.text('保存'));

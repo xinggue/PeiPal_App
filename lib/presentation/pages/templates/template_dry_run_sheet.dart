@@ -186,7 +186,7 @@ class _TemplateDryRunSheetState extends ConsumerState<TemplateDryRunSheet>
         cancelToken: cancelToken,
         onProgress: (title, cur, total) {
           if (mounted) {
-            setState(() => _stageStatus = '试跑中（$cur/$total）：$title');
+            setState(() => _stageStatus = '试生成中（$cur/$total）：$title');
           }
         },
       );
@@ -203,13 +203,13 @@ class _TemplateDryRunSheetState extends ConsumerState<TemplateDryRunSheet>
       });
     } on DioException catch (e) {
       if (e.type == DioExceptionType.cancel) {
-        if (mounted) showAppToast(context, '已取消试跑');
+        if (mounted) showAppToast(context, '已取消试生成');
       } else if (mounted) {
-        showAppToast(context, '试跑失败: ${e.message ?? e}');
+        showAppToast(context, '试生成失败: ${e.message ?? e}');
       }
     } catch (e) {
       if (mounted) {
-        showAppToast(context, '试跑失败: $e');
+        showAppToast(context, '试生成失败: $e');
       }
     } finally {
       if (mounted) {
@@ -244,7 +244,7 @@ class _TemplateDryRunSheetState extends ConsumerState<TemplateDryRunSheet>
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      _hasHistoryTab ? '试跑与生成记录' : '历史会话试跑',
+                      _hasHistoryTab ? '试生成与生成记录' : '试生成预览',
                       style: const TextStyle(
                         fontSize: 15.5,
                         fontWeight: FontWeight.w600,
@@ -278,8 +278,8 @@ class _TemplateDryRunSheetState extends ConsumerState<TemplateDryRunSheet>
               TabBar(
                 controller: _tabCtrl,
                 tabs: [
-                  const Tab(text: '选会话试跑'),
-                  Tab(text: '已生成文书 (${_templateRecords.length})'),
+                  const Tab(text: '选会话试生成'),
+                  Tab(text: '生成记录 (${_templateRecords.length})'),
                 ],
               )
             else
@@ -319,7 +319,7 @@ class _TemplateDryRunSheetState extends ConsumerState<TemplateDryRunSheet>
           const CircularProgressIndicator(strokeWidth: 2.5),
           const SizedBox(height: 14),
           Text(
-            _stageStatus.isEmpty ? '正在试跑当前草稿…' : _stageStatus,
+            _stageStatus.isEmpty ? '正在试生成当前草稿…' : _stageStatus,
             style: TextStyle(
               fontSize: 13.5,
               fontWeight: FontWeight.w500,
@@ -329,7 +329,7 @@ class _TemplateDryRunSheetState extends ConsumerState<TemplateDryRunSheet>
           const SizedBox(height: 14),
           OutlinedButton(
             onPressed: () => _cancelToken?.cancel(),
-            child: const Text('取消试跑'),
+            child: const Text('取消试生成'),
           ),
         ],
       ),
@@ -401,7 +401,7 @@ class _TemplateDryRunSheetState extends ConsumerState<TemplateDryRunSheet>
               visualDensity: VisualDensity.compact,
             ),
             onPressed: () => _runDryRunForPatient(p),
-            child: const Text('试跑'),
+            child: const Text('试生成'),
           ),
         );
       },
@@ -478,7 +478,7 @@ class _TemplateDryRunSheetState extends ConsumerState<TemplateDryRunSheet>
                   ),
                   onPressed: () =>
                       _runDryRunForPatient(p, explicitBaseline: r),
-                  child: const Text('试跑'),
+                  child: const Text('试生成'),
                 ),
               IconButton(
                 icon: const Icon(Icons.open_in_new, size: 17),
@@ -526,7 +526,7 @@ class _TemplateDryRunSheetState extends ConsumerState<TemplateDryRunSheet>
             borderRadius: BorderRadius.circular(8),
           ),
           child: Text(
-            '试跑会话：${_runningPatient?.name ?? ""}（仅内存预览，未写入原会话）'
+            '试生成会话：${_runningPatient?.name ?? ""}（仅预览，未写入原会话）'
             '${_baselineLabel != null ? "\n对比基准：$_baselineLabel" : ""}',
             style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
           ),

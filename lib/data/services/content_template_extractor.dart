@@ -48,6 +48,8 @@ class TemplateFieldPatch {
 /// Result of one conversational turn with the AI template assistant.
 class TemplateAiResult {
   final String reply;
+  final String reasoning;
+  final String rawJson;
   final String suggestedName;
   final String? globalGuidance;
   final bool clearGlobalGuidance;
@@ -55,11 +57,32 @@ class TemplateAiResult {
 
   const TemplateAiResult({
     this.reply = '',
+    this.reasoning = '',
+    this.rawJson = '',
     this.suggestedName = '',
     this.globalGuidance,
     this.clearGlobalGuidance = false,
     this.fields = const {},
   });
+
+  TemplateAiResult copyWith({
+    String? reply,
+    String? reasoning,
+    String? rawJson,
+    String? suggestedName,
+    String? globalGuidance,
+    bool? clearGlobalGuidance,
+    Map<String, TemplateFieldPatch>? fields,
+  }) =>
+      TemplateAiResult(
+        reply: reply ?? this.reply,
+        reasoning: reasoning ?? this.reasoning,
+        rawJson: rawJson ?? this.rawJson,
+        suggestedName: suggestedName ?? this.suggestedName,
+        globalGuidance: globalGuidance ?? this.globalGuidance,
+        clearGlobalGuidance: clearGlobalGuidance ?? this.clearGlobalGuidance,
+        fields: fields ?? this.fields,
+      );
 
   bool get hasGlobalGuidanceChange =>
       clearGlobalGuidance ||
@@ -75,7 +98,11 @@ class TemplateAiResult {
 class TemplateChatTurn {
   final String role; // 'user' | 'assistant'
   final String displayText;
+  /// Full prompt text passed into multi-turn `historyMessages` (includes full
+  /// serialized attachment payloads so later turns never forget earlier docs).
   final String promptText;
+  /// Optional collapsible reasoning text captured during streaming.
+  final String reasoning;
   final List<String> attachmentLabels;
   final List<String> touchedKeys;
 
@@ -83,6 +110,7 @@ class TemplateChatTurn {
     required this.role,
     required this.displayText,
     required this.promptText,
+    this.reasoning = '',
     this.attachmentLabels = const [],
     this.touchedKeys = const [],
   });
@@ -432,6 +460,49 @@ class ContentTemplateExtractor {
     }
   }
 
+  /// Serializes just the user's turn (focus + full reference attachments + message)
+  /// without repeating the mutable canvas snapshot. This exact text is persisted
+  /// in multi-turn history so later turns ALWAYS have full access to earlier
+  /// reference templates / samples / starred documents.
+  static String buildUserTurnMemoryContent({
+    required Template targetStructure,
+    required String userMessage,
+    List<TemplateAiAttachment> attachments = const [],
+    String? focusSlotKey,
+  }) {
+    final allSlots = targetStructure.sortedSlots;
+    final buf = StringBuffer();
+
+    if (focusSlotKey != null) {
+      final focusSlot =
+          allSlots.where((s) => s.key == focusSlotKey).firstOrNull;
+      final label = focusSlot?.label ?? focusSlotKey;
+      buf
+        ..writeln('【本次聚焦字段】：仅允许修改 `$focusSlotKey`（$label），其余字段仅供上下文参考，严禁输出。')
+        ..writeln();
+    }
+
+    if (attachments.isNotEmpty) {
+      final serialized = [
+        for (final att in attachments)
+          _serializeAttachment(att, targetStructureId: targetStructure.id),
+      ];
+      buf
+        ..writeln('【用户本轮附加的参考材料（完整原文）】：')
+        ..writeln(const JsonEncoder.withIndent('  ').convert(serialized))
+        ..writeln();
+    }
+
+    final cleanMsg = userMessage.trim();
+    buf
+      ..writeln('【用户本轮消息】：')
+      ..writeln(cleanMsg.isNotEmpty
+          ? cleanMsg
+          : '请结合所附参考材料与当前模板状态，给出合理的模板生成或调整方案。');
+
+    return buf.toString().trim();
+  }
+
   /// Builds the system + user prompts for one conversational turn.
   static ({String system, String user}) buildAssistantPrompt({
     required Template targetStructure,
@@ -475,7 +546,7 @@ class ContentTemplateExtractor {
     final userBuf = StringBuffer();
     if (hasCanvasContent) {
       userBuf
-        ..writeln('【当前模板画布内容（完整状态）】：')
+        ..writeln('【当前模板画布最新状态】：')
         ..writeln(const JsonEncoder.withIndent('  ').convert({
           'template_name': templateName.trim(),
           if (currentGlobalGuidance.trim().isNotEmpty)
@@ -486,38 +557,82 @@ class ContentTemplateExtractor {
     } else {
       userBuf
         ..writeln(
-            '【当前模板画布内容】：（当前为空白模板${templateName.trim().isNotEmpty ? "，名称：${templateName.trim()}" : ""}）')
+            '【当前模板画布最新状态】：（当前为空白模板${templateName.trim().isNotEmpty ? "，名称：${templateName.trim()}" : ""}）')
         ..writeln();
     }
 
-    if (focusSlotKey != null) {
-      final focusSlot =
-          allSlots.where((s) => s.key == focusSlotKey).firstOrNull;
-      final label = focusSlot?.label ?? focusSlotKey;
-      userBuf
-        ..writeln('【本次聚焦字段】：仅允许修改 `$focusSlotKey`（$label），其余字段仅供上下文参考，严禁输出。')
-        ..writeln();
-    }
-
-    if (attachments.isNotEmpty) {
-      final serialized = [
-        for (final att in attachments)
-          _serializeAttachment(att, targetStructureId: targetStructure.id),
-      ];
-      userBuf
-        ..writeln('【用户本次附加的参考材料】：')
-        ..writeln(const JsonEncoder.withIndent('  ').convert(serialized))
-        ..writeln();
-    }
-
-    final cleanMsg = userMessage.trim();
-    userBuf
-      ..writeln('【用户本轮消息】：')
-      ..writeln(cleanMsg.isNotEmpty
-          ? cleanMsg
-          : '请结合所附参考材料与当前模板状态，给出合理的模板生成或调整方案。');
+    userBuf.write(
+      buildUserTurnMemoryContent(
+        targetStructure: targetStructure,
+        userMessage: userMessage,
+        attachments: attachments,
+        focusSlotKey: focusSlotKey,
+      ),
+    );
 
     return (system: system, user: userBuf.toString().trim());
+  }
+
+  /// Incrementally extracts the decoded `"reply"` string from a partial
+  /// streaming JSON payload so the chat UI can display a smooth typewriter
+  /// response instead of raw JSON braces.
+  static ({String reply, bool writingFields}) extractStreamingReply(
+      String partialJson) {
+    final writingFields = RegExp(r'"fields"\s*:').hasMatch(partialJson);
+    final match = RegExp(r'"(?:reply|summary|message)"\s*:\s*"')
+        .firstMatch(partialJson);
+    if (match == null) {
+      return (reply: '', writingFields: writingFields);
+    }
+
+    final out = StringBuffer();
+    var i = match.end;
+    while (i < partialJson.length) {
+      final ch = partialJson[i];
+      if (ch == '"') break;
+      if (ch == r'\') {
+        if (i + 1 >= partialJson.length) break;
+        final next = partialJson[i + 1];
+        switch (next) {
+          case '"':
+            out.write('"');
+            i += 2;
+          case r'\':
+            out.write(r'\');
+            i += 2;
+          case '/':
+            out.write('/');
+            i += 2;
+          case 'n':
+            out.write('\n');
+            i += 2;
+          case 'r':
+            out.write('\r');
+            i += 2;
+          case 't':
+            out.write('\t');
+            i += 2;
+          case 'u':
+            if (i + 6 <= partialJson.length) {
+              final hex = partialJson.substring(i + 2, i + 6);
+              final code = int.tryParse(hex, radix: 16);
+              if (code != null) {
+                out.writeCharCode(code);
+              }
+              i += 6;
+            } else {
+              return (reply: out.toString(), writingFields: writingFields);
+            }
+          default:
+            out.write(next);
+            i += 2;
+        }
+      } else {
+        out.write(ch);
+        i++;
+      }
+    }
+    return (reply: out.toString(), writingFields: writingFields);
   }
 
   /// Builds a flexible JSON Schema for structured response enforcement.
@@ -689,7 +804,7 @@ class ContentTemplateExtractor {
   }
 
   /// Sends one turn to the LLM with multi-turn history, JSON schema,
-  /// streaming callback, and cancellation support.
+  /// separated reasoning/reply streaming callback, and cancellation support.
   Future<TemplateAiResult> assist({
     required Template targetStructure,
     required String templateName,
@@ -702,6 +817,8 @@ class ContentTemplateExtractor {
     ExtractorConfig? config,
     CancelToken? cancelToken,
     void Function(String chunk, String accumulated)? onChunk,
+    void Function(String reasoning, String partialReply, bool writingFields)?
+        onStreamState,
   }) async {
     final allSlots = targetStructure.sortedSlots;
     final editableSlots = focusSlotKey == null
@@ -729,6 +846,7 @@ class ContentTemplateExtractor {
     FormatException? lastError;
 
     for (var attempt = 0; attempt < 2; attempt++) {
+      var capturedReasoning = '';
       final effectiveUser = attempt == 0
           ? prompt.user
           : '${prompt.user}\n\n【格式纠正】：上一次输出无法解析为 JSON（${lastError?.message ?? "格式错误"}），请严格只输出一个合法 JSON 对象，勿附带任何解释或 Markdown 围栏。';
@@ -740,12 +858,27 @@ class ContentTemplateExtractor {
         jsonSchema: schema,
         cancelToken: cancelToken,
         onChunk: onChunk,
+        onStreamDetail: (reasoning, content) {
+          capturedReasoning = reasoning;
+          if (onStreamState != null) {
+            final extracted = extractStreamingReply(content);
+            onStreamState(
+              reasoning,
+              extracted.reply,
+              extracted.writingFields,
+            );
+          }
+        },
       );
       try {
-        return parseAssistantResponse(
+        final parsed = parseAssistantResponse(
           raw,
           editableSlots,
           currentFields: currentFields,
+        );
+        return parsed.copyWith(
+          reasoning: capturedReasoning.trim(),
+          rawJson: raw.trim(),
         );
       } on FormatException catch (e) {
         lastError = e;

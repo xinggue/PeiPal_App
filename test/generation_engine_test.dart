@@ -41,6 +41,7 @@ class _MockApiService extends Fake implements ApiService {
     String? reasoningEffortOverride,
     CancelToken? cancelToken,
     void Function(String chunk, String accumulated)? onChunk,
+    void Function(String reasoning, String content)? onStreamDetail,
   }) async {
     sentUserPrompts.add(userPrompt);
 

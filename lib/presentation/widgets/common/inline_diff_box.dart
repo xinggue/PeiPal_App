@@ -386,9 +386,6 @@ class _InlineBeforePreviewBoxState
                     style: TextStyle(
                       fontSize: 12,
                       color: cs.onSurfaceVariant,
-                      decoration: TextDecoration.lineThrough,
-                      decorationColor:
-                          cs.onSurfaceVariant.withValues(alpha: 0.6),
                     ),
                   ),
                 ],
@@ -415,6 +412,174 @@ class _InlineBeforePreviewBoxState
             ],
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// Side-by-side red (original) vs green (AI suggestion) picker box with no
+/// strikethrough. Users tap either check button to keep that version.
+class SideBySideDiffBox extends ConsumerWidget {
+  final String beforeText;
+  final String afterText;
+  final String beforeLabel;
+  final String afterLabel;
+  final VoidCallback onKeepBefore;
+  final VoidCallback onKeepAfter;
+
+  const SideBySideDiffBox({
+    super.key,
+    required this.beforeText,
+    required this.afterText,
+    this.beforeLabel = '原内容',
+    this.afterLabel = 'AI 新版',
+    required this.onKeepBefore,
+    required this.onKeepAfter,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final catalogNames = {
+      for (final c in (ref.watch(catalogsProvider).valueOrNull ??
+          const <CatalogDefinition>[]))
+        c.id: c.name,
+    };
+    final cleanBefore = CatalogMentionHelper.toDisplayText(
+      beforeText.trim(),
+      catalogNames: catalogNames,
+    );
+    final cleanAfter = CatalogMentionHelper.toDisplayText(
+      afterText.trim(),
+      catalogNames: catalogNames,
+    );
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: _SideCard(
+                label: beforeLabel,
+                body: cleanBefore.isEmpty ? '（原为空）' : cleanBefore,
+                isPlaceholder: cleanBefore.isEmpty,
+                bgColor: const Color(0xFFFEF2F2),
+                borderColor: const Color(0xFFFCA5A5),
+                accentColor: const Color(0xFFB91C1C),
+                actionText: '留原版',
+                onSelect: onKeepBefore,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: _SideCard(
+                label: afterLabel,
+                body: cleanAfter.isEmpty ? '（建议清空）' : cleanAfter,
+                isPlaceholder: cleanAfter.isEmpty,
+                bgColor: const Color(0xFFF0FDF4),
+                borderColor: const Color(0xFF86EFAC),
+                accentColor: const Color(0xFF15803D),
+                actionText: '留新版',
+                onSelect: onKeepAfter,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SideCard extends StatelessWidget {
+  final String label;
+  final String body;
+  final bool isPlaceholder;
+  final Color bgColor;
+  final Color borderColor;
+  final Color accentColor;
+  final String actionText;
+  final VoidCallback onSelect;
+
+  const _SideCard({
+    required this.label,
+    required this.body,
+    required this.isPlaceholder,
+    required this.bgColor,
+    required this.borderColor,
+    required this.accentColor,
+    required this.actionText,
+    required this.onSelect,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(9, 7, 9, 8),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: borderColor, width: 1.1),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: accentColor,
+                  ),
+                ),
+              ),
+              InkWell(
+                borderRadius: BorderRadius.circular(6),
+                onTap: onSelect,
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2.5),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.85),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: borderColor),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.check_rounded, size: 12, color: accentColor),
+                      const SizedBox(width: 2),
+                      Text(
+                        actionText,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                          color: accentColor,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Text(
+            body,
+            style: TextStyle(
+              fontSize: 12.5,
+              height: 1.4,
+              color: isPlaceholder
+                  ? accentColor.withValues(alpha: 0.65)
+                  : const Color(0xFF1E293B),
+            ),
+          ),
+        ],
       ),
     );
   }

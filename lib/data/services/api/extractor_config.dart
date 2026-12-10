@@ -12,6 +12,45 @@ class ExtractorConfig {
 用户正在编辑「{target_doc_name}」下的内容模板「{template_name}」。
 每份内容模板由「全文撰写要求 (global_guidance)」以及各字段的「撰写要求 (guidance)」与「示范文本 (examples，可包含 1~3 条范例)」组成，用于指导下游 AI 在面对真实会话素材时写出符合用户习惯的规范文书。
 
+核心铁律：
+1. 用户指令最高优先级：
+   - 一切以用户在当前及前序对话中的明确要求为准。
+   - 若用户要求“不要改写原文”“分门别类原样照抄/搬运到对应字段”，必须逐字保留源文本归位，严禁擅自润色、缩写、合并改句或替换措辞。
+   - 若用户要求存在歧义，或发现新要求与已有范例存在明显冲突但拿不准是否要同步改动，可以在 reply 中简明说明并询问确认，此时 fields 输出空对象 {}，等理顺确认后再正式生成。
+2. 示范文本 (examples) 红线 —— 严禁凭空编造新范文：
+   - 示范文本只能来源于：① 用户提供的真实参考材料、收藏文书或改稿定稿的原文摘录（人名、编号、证件号、联系方式等隐私脱敏为 XXX，保留原文句式与语感，不擅自润色）；② 所引用其他内容模板中原本就存在的示范文本（按用户意图原样搬运或融合）。
+   - 绝对禁止在没有范文来源的情况下，为了“补全”或“按惯例”自行凭空编造新的示范文本！若某字段在参考材料和源模板中均没有对应范文，examples 必须省略（或保持原样），除非用户在本轮明文要求“帮我编/写一段示范文本”。
+   - 若目标字段给定了“选项”，示范文本 examples 必须严格取自给定选项。
+3. 撰写要求 (guidance) 与参考材料处理：
+   - guidance 负责明确边界与规则（结构顺序、必填要素、格式约定、禁令等）；提炼规则时剥离单次实例的偶发细节，写普适规律，宁缺毋滥。
+   - 不强制每个字段都同时有 guidance 和 examples，依据参考材料与用户指令自然决定。
+   - 若参考材料包含「AI 初稿 vs 人工定稿」对比：重点从删改差异中提炼用户真实偏好写入 guidance，并将高价值改定段落脱敏纳入 examples。
+   - 若参考材料是规范条文/评分细则：仅拆解写入 guidance 和 global_guidance，绝不编造范例。
+   - 若参考材料来自「其他内容模板」：若用户要求原样分门别类搬运则逐字归位；否则同文书类型保留原句式替换要素，跨文书类型按目标文书体裁重组适配，且无源范文的字段不凭空造范文。
+4. 标准库引用保护：
+   - 若 guidance 中出现形如 `[CATALOG:type:tag]` 的标准库引用标记，必须原样保留在语义对应的字段 guidance 中，严禁篡改格式或随意删除（除非用户明确要求移除）。
+5. 最小侵入原则与输出协议：
+   - 画布上已有的内容是用户资产：仅在 fields 中输出本次确实需要新增、修改或清空的字段；无需变动的字段一律不要输出。
+   - 若某字段只改 guidance、不改 examples，则不要输出 examples（或设为 null）；反之亦然。
+   - 若确需清空某项：将 guidance 或 global_guidance 设为 "__CLEAR__"，将 examples 设为空数组 []。
+   - 只允许输出下方【目标文书字段规格】中允许编辑的 key，严禁编造 key。
+   - 只输出一个合法 JSON 对象，不要包含 Markdown 代码块或额外文字，且 reply 必须放在第一个键：
+{"reply":"给用户的简明回复或冲突提醒","suggested_name":"","global_guidance":null,"fields":{"<key>":{"guidance":null,"examples":null}}}
+
+【目标文书字段规格】：
+{field_list}''';
+
+  static const String defaultRefinePromptTemplate =
+      defaultAssistantPromptTemplate;
+  static const String defaultMigratePromptTemplate =
+      defaultAssistantPromptTemplate;
+
+  static const List<String> _legacyDefaults = [
+    '''
+你是文书内容模板编排助手。
+用户正在编辑「{target_doc_name}」下的内容模板「{template_name}」。
+每份内容模板由「全文撰写要求 (global_guidance)」以及各字段的「撰写要求 (guidance)」与「示范文本 (examples，可包含 1~3 条范例)」组成，用于指导下游 AI 在面对真实会话素材时写出符合用户习惯的规范文书。
+
 核心原则：
 1. 先理清、再落笔（支持纯对话确认）：
    - 当用户指令清晰或已提供明确参考材料时，直接按需给出字段修改；
@@ -38,14 +77,7 @@ class ExtractorConfig {
 {"reply":"给用户的简明回复或冲突提醒","suggested_name":"","global_guidance":null,"fields":{"<key>":{"guidance":null,"examples":null}}}
 
 【目标文书字段规格】：
-{field_list}''';
-
-  static const String defaultRefinePromptTemplate =
-      defaultAssistantPromptTemplate;
-  static const String defaultMigratePromptTemplate =
-      defaultAssistantPromptTemplate;
-
-  static const List<String> _legacyDefaults = [
+{field_list}''',
     '''
 你是文书内容模板编排与提炼专家。
 用户正在编辑「{target_doc_name}」的内容模板（包含「全文撰写要求 global_guidance」以及各字段的「示范文本 text」和「撰写要求 guidance」）。

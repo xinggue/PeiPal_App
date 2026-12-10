@@ -16,11 +16,35 @@ import '../../widgets/common/catalog_mention_picker_overlay.dart';
 import '../../widgets/common/inline_diff_box.dart';
 import '../../widgets/common/mention_text_editing_controller.dart';
 import '../../widgets/common/unsaved_changes_guard.dart';
+import 'ai_assistant_hero_card.dart';
 import 'template_actions_sheet.dart';
-import 'template_ai_composer_sheet.dart';
+import 'template_ai_chat_page.dart';
+import 'template_ai_session_controller.dart';
 import 'template_dry_run_sheet.dart';
 
 enum _SlotFilterMode { all, unfilled, changes }
+
+class _CanvasSnapshot {
+  final String name;
+  final String globalGuidance;
+  final Map<String, ({String guidance, List<String> examples})> fields;
+
+  const _CanvasSnapshot({
+    required this.name,
+    required this.globalGuidance,
+    required this.fields,
+  });
+}
+
+class _CanvasDiffRecord {
+  final _CanvasSnapshot before;
+  final _CanvasSnapshot after;
+
+  const _CanvasDiffRecord({
+    required this.before,
+    required this.after,
+  });
+}
 
 class ContentTemplateEditorPage extends ConsumerStatefulWidget {
   final String structureTemplateId;
@@ -59,7 +83,7 @@ class _FieldControllers {
   final VoidCallback onChanged;
   bool showGuidance;
 
-  /// Snapshots before AI operation for inline diffing.
+  /// Snapshots before AI operation for side-by-side red/green diffing.
   List<String>? beforeExamples;
   String? beforeGuidance;
 
@@ -80,7 +104,14 @@ class _FieldControllers {
       .where((s) => s.isNotEmpty)
       .toList();
 
-  List<String> get rawExamples => [for (final c in exampleCtrls) c.text];
+  String get currentExamplesPreview {
+    final items = currentExamples;
+    if (items.isEmpty) return '';
+    if (items.length == 1) return items.first;
+    return [
+      for (var i = 0; i < items.length; i++) '${i + 1}. ${items[i]}',
+    ].join('\n');
+  }
 
   bool get isFilled =>
       currentExamples.isNotEmpty || guidance.text.trim().isNotEmpty;
@@ -140,21 +171,40 @@ class _FieldControllers {
     }
   }
 
-  void acceptDiff() {
-    beforeExamples = null;
+  void acceptGuidanceDiff() {
     beforeGuidance = null;
+    if (guidance.text.trim().isEmpty) {
+      showGuidance = false;
+    }
   }
 
-  void revertDiff() {
-    if (beforeExamples != null) {
-      replaceExamples(beforeExamples!);
-    }
+  void revertGuidanceDiff() {
     if (beforeGuidance != null) {
       guidance.text = beforeGuidance!;
       showGuidance = guidance.text.trim().isNotEmpty;
     }
-    beforeExamples = null;
     beforeGuidance = null;
+  }
+
+  void acceptExamplesDiff() {
+    beforeExamples = null;
+  }
+
+  void revertExamplesDiff() {
+    if (beforeExamples != null) {
+      replaceExamples(beforeExamples!);
+    }
+    beforeExamples = null;
+  }
+
+  void acceptDiff() {
+    acceptGuidanceDiff();
+    acceptExamplesDiff();
+  }
+
+  void revertDiff() {
+    revertGuidanceDiff();
+    revertExamplesDiff();
   }
 
   void dispose() {
@@ -173,8 +223,10 @@ class _ContentTemplateEditorPageState
   late final TextEditingController _globalGuidanceCtrl;
   String? _beforeGlobalGuidance;
 
+  late final TemplateAiSessionController _aiSession;
+  final List<_CanvasDiffRecord> _aiUndoStack = [];
+
   final Map<String, _FieldControllers> _fieldCtrls = {};
-  List<TemplateChatTurn> _chatHistory = const [];
   Template? _structure;
   ContentTemplate? _existing;
   bool _isSaving = false;
@@ -229,7 +281,23 @@ class _ContentTemplateEditorPageState
     _nameCtrl = TextEditingController()..addListener(_onMetaTextChanged);
     _globalGuidanceCtrl = TextEditingController()
       ..addListener(_onMetaTextChanged);
+    _aiSession = TemplateAiSessionController(
+      ref: ref,
+      getTargetStructure: () => _structure!,
+      getTemplateName: () => _nameCtrl.text,
+      getGlobalGuidance: () => _globalGuidanceCtrl.text,
+      getCurrentFields: _collectCurrentDrafts,
+      onApplyResult: _applyAiResult,
+      onToast: (msg) {
+        if (mounted) showAppToast(context, msg);
+      },
+    )..addListener(_onAiSessionChanged);
+
     Future.microtask(_load);
+  }
+
+  void _onAiSessionChanged() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _load() async {
@@ -278,7 +346,6 @@ class _ContentTemplateEditorPageState
   }
 
   Future<void> _handleInitialAiTriggers(Template st) async {
-    // 1. Hub / ActionSheet template adaptation trigger
     if ((widget.initialMigrateContent != null ||
             widget.initialMigrateFromId != null) &&
         !_isEditing) {
@@ -307,7 +374,7 @@ class _ContentTemplateEditorPageState
       );
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        _openAiComposer(
+        _openAiChatSheet(
           initialAttachments: [att],
           initialPrompt: isSame
               ? '参照「${srcCt!.name}」生成新内容模板'
@@ -317,7 +384,6 @@ class _ContentTemplateEditorPageState
       return;
     }
 
-    // 2. Review page -> Update existing template using AI draft vs edited diff
     if (widget.initialFeedbackMessageId != null &&
         widget.initialFeedbackMessageId!.isNotEmpty) {
       final msg = await ref
@@ -338,7 +404,7 @@ class _ContentTemplateEditorPageState
       );
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        _openAiComposer(
+        _openAiChatSheet(
           initialAttachments: [att],
           initialPrompt: '根据这份改稿记录中的修改差异，优化对应字段的撰写要求，并按需补充或更新示范文本',
         );
@@ -346,7 +412,6 @@ class _ContentTemplateEditorPageState
       return;
     }
 
-    // 3. Review page -> Save reviewed record as a new content template
     if (widget.initialFromRecordMessageId != null &&
         widget.initialFromRecordMessageId!.isNotEmpty &&
         !_isEditing) {
@@ -368,7 +433,7 @@ class _ContentTemplateEditorPageState
       );
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        _openAiComposer(
+        _openAiChatSheet(
           initialAttachments: [att],
           initialPrompt: '根据这篇文书拆解脱敏生成内容模板（保留地道示范文本并归纳撰写要求）',
         );
@@ -417,6 +482,8 @@ class _ContentTemplateEditorPageState
 
   @override
   void dispose() {
+    _aiSession.removeListener(_onAiSessionChanged);
+    _aiSession.dispose();
     _nameCtrl.removeListener(_onMetaTextChanged);
     _globalGuidanceCtrl.removeListener(_onMetaTextChanged);
     _nameCtrl.dispose();
@@ -425,6 +492,35 @@ class _ContentTemplateEditorPageState
       c.dispose();
     }
     super.dispose();
+  }
+
+  _CanvasSnapshot _captureCanvasSnapshot() {
+    return _CanvasSnapshot(
+      name: _nameCtrl.text,
+      globalGuidance: _globalGuidanceCtrl.text,
+      fields: {
+        for (final entry in _fieldCtrls.entries)
+          entry.key: (
+            guidance: entry.value.guidance.text,
+            examples: List<String>.from(entry.value.currentExamples),
+          ),
+      },
+    );
+  }
+
+  void _restoreCanvasSnapshot(_CanvasSnapshot snap, {bool clearDiffs = true}) {
+    _nameCtrl.text = snap.name;
+    _globalGuidanceCtrl.text = snap.globalGuidance;
+    if (clearDiffs) _beforeGlobalGuidance = null;
+
+    for (final entry in _fieldCtrls.entries) {
+      final f = snap.fields[entry.key];
+      final ctrl = entry.value;
+      ctrl.guidance.text = f?.guidance ?? '';
+      ctrl.showGuidance = ctrl.guidance.text.trim().isNotEmpty;
+      ctrl.replaceExamples(f?.examples ?? const []);
+      if (clearDiffs) ctrl.acceptDiff();
+    }
   }
 
   PendingTextDiff? get _globalGuidanceDiff => _beforeGlobalGuidance == null
@@ -467,7 +563,7 @@ class _ContentTemplateEditorPageState
         _filterMode = _SlotFilterMode.all;
       }
     });
-    showAppToast(context, '已采纳全部变更');
+    showAppToast(context, '已采纳全部新版内容');
   }
 
   void _revertAllDiffs() {
@@ -483,7 +579,50 @@ class _ContentTemplateEditorPageState
         _filterMode = _SlotFilterMode.all;
       }
     });
-    showAppToast(context, '已撤回全部变更');
+    showAppToast(context, '已全部保留原内容');
+  }
+
+  void _undoLastAiTurn() {
+    if (_aiUndoStack.isEmpty) return;
+    final record = _aiUndoStack.removeLast();
+    setState(() {
+      _restoreCanvasSnapshot(record.before, clearDiffs: true);
+      if (_filterMode == _SlotFilterMode.changes) {
+        _filterMode = _SlotFilterMode.all;
+      }
+    });
+    showAppToast(context, '已撤回上一轮 AI 修改');
+  }
+
+  void _reopenLastAiDiff() {
+    if (_aiUndoStack.isEmpty) return;
+    final last = _aiUndoStack.last;
+    setState(() {
+      _restoreCanvasSnapshot(last.after, clearDiffs: true);
+      if (last.before.globalGuidance.trim() != last.after.globalGuidance.trim()) {
+        _beforeGlobalGuidance = last.before.globalGuidance;
+      }
+      for (final entry in _fieldCtrls.entries) {
+        final ctrl = entry.value;
+        final bf = last.before.fields[entry.key];
+        final af = last.after.fields[entry.key];
+        final bG = bf?.guidance ?? '';
+        final aG = af?.guidance ?? '';
+        final bEx = bf?.examples ?? const <String>[];
+        final aEx = af?.examples ?? const <String>[];
+
+        if (bG.trim() != aG.trim()) {
+          ctrl.beforeGuidance = bG;
+          ctrl.showGuidance = true;
+        }
+        final sameEx = bEx.length == aEx.length &&
+            List.generate(bEx.length, (i) => bEx[i] == aEx[i]).every((v) => v);
+        if (!sameEx) {
+          ctrl.beforeExamples = List<String>.from(bEx);
+        }
+      }
+    });
+    showAppToast(context, '已重新展开末次对比，可左右勾选保留');
   }
 
   Map<String, TemplateSlotDraft> _collectCurrentDrafts() {
@@ -499,6 +638,9 @@ class _ContentTemplateEditorPageState
   }
 
   void _applyAiResult(TemplateAiResult result) {
+    final beforeSnap = _captureCanvasSnapshot();
+    var anyChanged = false;
+
     setState(() {
       if (result.suggestedName.trim().isNotEmpty &&
           _nameCtrl.text.trim().isEmpty) {
@@ -510,6 +652,7 @@ class _ContentTemplateEditorPageState
         if (oldGlobal.trim().isNotEmpty) {
           _beforeGlobalGuidance ??= oldGlobal;
           _globalGuidanceCtrl.text = '';
+          anyChanged = true;
         }
       } else if (result.globalGuidance != null) {
         final newGlobal = result.globalGuidance!.trim();
@@ -517,6 +660,7 @@ class _ContentTemplateEditorPageState
         if (newGlobal.isNotEmpty && newGlobal != oldGlobal.trim()) {
           _beforeGlobalGuidance ??= oldGlobal;
           _globalGuidanceCtrl.text = newGlobal;
+          anyChanged = true;
         }
       }
 
@@ -531,25 +675,25 @@ class _ContentTemplateEditorPageState
         if (patch.clearGuidance) {
           if (oldG.trim().isNotEmpty) {
             ctrl.beforeGuidance ??= oldG;
-            ctrl.beforeExamples ??= oldEx;
             ctrl.guidance.text = '';
             ctrl.showGuidance = true;
+            anyChanged = true;
           }
         } else if (patch.guidance != null) {
           final newG = patch.guidance!.trim();
           if (newG != oldG.trim()) {
             ctrl.beforeGuidance ??= oldG;
-            ctrl.beforeExamples ??= oldEx;
             ctrl.guidance.text = newG;
             ctrl.showGuidance = true;
+            anyChanged = true;
           }
         }
 
         if (patch.clearExamples) {
           if (oldEx.isNotEmpty) {
-            ctrl.beforeGuidance ??= oldG;
             ctrl.beforeExamples ??= oldEx;
             ctrl.replaceExamples(const []);
+            anyChanged = true;
           }
         } else if (patch.examples != null) {
           final newEx = patch.examples!
@@ -560,16 +704,24 @@ class _ContentTemplateEditorPageState
               List.generate(newEx.length, (i) => newEx[i] == oldEx[i])
                   .every((v) => v);
           if (!same) {
-            ctrl.beforeGuidance ??= oldG;
             ctrl.beforeExamples ??= oldEx;
             ctrl.replaceExamples(newEx);
+            anyChanged = true;
           }
+        }
+      }
+
+      if (anyChanged) {
+        final afterSnap = _captureCanvasSnapshot();
+        _aiUndoStack.add(_CanvasDiffRecord(before: beforeSnap, after: afterSnap));
+        if (_aiUndoStack.length > 20) {
+          _aiUndoStack.removeAt(0);
         }
       }
     });
   }
 
-  Future<void> _openAiComposer({
+  Future<void> _openAiChatSheet({
     List<TemplateAiAttachment> initialAttachments = const [],
     String? initialPrompt,
     String? focusSlotKey,
@@ -582,29 +734,23 @@ class _ContentTemplateEditorPageState
       return;
     }
 
+    _aiSession.prime(
+      attachments: initialAttachments,
+      prompt: initialPrompt,
+      focusSlotKey: focusSlotKey,
+    );
+
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      useSafeArea: true,
-      builder: (_) => TemplateAiComposerSheet(
+      backgroundColor: Colors.transparent,
+      builder: (_) => TemplateAiChatSheet(
+        controller: _aiSession,
         targetStructure: _structure!,
         editingContentTemplateId: widget.contentTemplateId,
-        getTemplateName: () => _nameCtrl.text,
-        getGlobalGuidance: () => _globalGuidanceCtrl.text,
-        getCurrentFields: _collectCurrentDrafts,
         getHasAnyContent: () => _hasAnyContent,
-        history: _chatHistory,
-        initialAttachments: initialAttachments,
-        initialPrompt: initialPrompt,
-        initialFocusSlotKey: focusSlotKey,
         autoOpenTextPicker: autoOpenTextPicker,
         autoOpenTemplatePicker: autoOpenTemplatePicker,
-        onApplyResult: _applyAiResult,
-        onHistoryChanged: (next) {
-          if (mounted) {
-            setState(() => _chatHistory = next);
-          }
-        },
       ),
     );
   }
@@ -763,7 +909,7 @@ class _ContentTemplateEditorPageState
       ref.invalidate(contentTemplatesProvider(widget.structureTemplateId));
       if (mounted) {
         showAppToast(context, '已另存为「$newName」');
-        context.pop();
+        if (context.canPop()) context.pop();
       }
     } finally {
       if (mounted) {
@@ -787,6 +933,14 @@ class _ContentTemplateEditorPageState
     final list =
         ref.read(catalogsProvider).valueOrNull ?? const <CatalogDefinition>[];
     return {for (final c in list) c.id: c};
+  }
+
+  String _liveAiStatusText() {
+    if (!_aiSession.isSending) return '';
+    if (_aiSession.isWritingFields) return 'AI 正在整理字段修改… 点击查看';
+    if (_aiSession.streamingReply.isNotEmpty) return 'AI 正在回复… 点击查看';
+    if (_aiSession.streamingReasoning.isNotEmpty) return 'AI 正在思考… 点击查看';
+    return 'AI 正在处理中… 点击查看';
   }
 
   @override
@@ -887,6 +1041,17 @@ class _ContentTemplateEditorPageState
         body: ListView(
           padding: const EdgeInsets.fromLTRB(14, 12, 14, 28),
           children: [
+            // Prominent animated top AI Assistant entry button above template name
+            if (!widget.isReadOnly && !isAiRestricted) ...[
+              AiAssistantHeroCard(
+                isSending: _aiSession.isSending,
+                statusText: _liveAiStatusText(),
+                turnCount: _aiSession.userTurnCount,
+                onTap: () => _openAiChatSheet(),
+              ),
+              const SizedBox(height: 12),
+            ],
+
             // Overview Card
             Container(
               padding: const EdgeInsets.all(14),
@@ -895,7 +1060,7 @@ class _ContentTemplateEditorPageState
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(
                   color: globalDiff != null && globalDiff.hasChange
-                      ? Colors.amber.shade700.withValues(alpha: 0.6)
+                      ? const Color(0xFF86EFAC)
                       : cs.outlineVariant.withValues(alpha: 0.5),
                   width: globalDiff != null && globalDiff.hasChange ? 1.4 : 1,
                 ),
@@ -903,7 +1068,7 @@ class _ContentTemplateEditorPageState
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Top info bar: Structure badge + usage + dry-run + filled count
+                  // Top info bar: Structure badge + filled count + usage + 试生成
                   Wrap(
                     spacing: 8,
                     runSpacing: 6,
@@ -1014,7 +1179,7 @@ class _ContentTemplateEditorPageState
                                 ),
                                 const SizedBox(width: 2),
                                 Text(
-                                  '试跑',
+                                  '试生成',
                                   style: TextStyle(
                                     fontSize: 11.5,
                                     fontWeight: FontWeight.w600,
@@ -1105,29 +1270,20 @@ class _ContentTemplateEditorPageState
                           color: cs.onSurfaceVariant,
                         ),
                       ),
-                      const Spacer(),
-                      if (globalDiff != null && globalDiff.hasChange)
-                        DiffActionBadge(
-                          kind: globalDiff.kind,
-                          onAccept: () => setState(() {
-                            _beforeGlobalGuidance = null;
-                          }),
-                          onRevert: () => setState(() {
-                            _globalGuidanceCtrl.text = _beforeGlobalGuidance!;
-                            _beforeGlobalGuidance = null;
-                          }),
-                        ),
                     ],
                   ),
-                  const SizedBox(height: 5),
-                  if (globalDiff != null &&
-                      (globalDiff.kind == DiffChangeKind.modified ||
-                          globalDiff.kind == DiffChangeKind.cleared))
-                    InlineBeforePreviewBox(
+                  const SizedBox(height: 6),
+                  if (globalDiff != null && globalDiff.hasChange)
+                    SideBySideDiffBox(
                       beforeText: globalDiff.beforeText,
-                      label: '原全文要求',
-                      onRestoreThis: () => setState(() {
+                      afterText: globalDiff.afterText,
+                      beforeLabel: '原全文要求',
+                      afterLabel: 'AI 新版',
+                      onKeepBefore: () => setState(() {
                         _globalGuidanceCtrl.text = _beforeGlobalGuidance!;
+                        _beforeGlobalGuidance = null;
+                      }),
+                      onKeepAfter: () => setState(() {
                         _beforeGlobalGuidance = null;
                       }),
                     ),
@@ -1169,48 +1325,58 @@ class _ContentTemplateEditorPageState
             ),
             const SizedBox(height: 12),
 
-            // Quick starter pills when template is empty
-            if (!widget.isReadOnly && !isAiRestricted && !_hasAnyContent)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
+            // Multi-round AI Undo & Re-compare bar
+            if (!widget.isReadOnly && _aiUndoStack.isNotEmpty)
+              Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: cs.outlineVariant.withValues(alpha: 0.45),
+                  ),
+                ),
                 child: Row(
                   children: [
-                    Expanded(
-                      child: FilledButton.tonalIcon(
-                        onPressed: () =>
-                            _openAiComposer(autoOpenTextPicker: true),
-                        icon: const Icon(Icons.document_scanner_outlined,
-                            size: 16),
-                        label: const Text('粘贴 / OCR',
-                            style: TextStyle(fontSize: 12.5)),
-                        style: FilledButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 10),
-                        ),
+                    Icon(Icons.history_rounded,
+                        size: 15, color: cs.onSurfaceVariant),
+                    const SizedBox(width: 6),
+                    Text(
+                      'AI 修改记录 (${_aiUndoStack.length} 轮)',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: cs.onSurfaceVariant,
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () =>
-                            _openAiComposer(autoOpenTemplatePicker: true),
-                        icon: const Icon(Icons.file_copy_outlined, size: 16),
-                        label:
-                            const Text('参照模板', style: TextStyle(fontSize: 12.5)),
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 10),
+                    const Spacer(),
+                    if (_totalDiffCount == 0)
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        onPressed: _reopenLastAiDiff,
+                        child: const Text(
+                          '重看末次对比',
+                          style: TextStyle(fontSize: 12),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () => _openAiComposer(),
-                        icon: const Icon(Icons.auto_awesome, size: 16),
-                        label:
-                            const Text('AI 对话', style: TextStyle(fontSize: 12.5)),
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 10),
-                        ),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        foregroundColor: Colors.red.shade700,
+                      ),
+                      onPressed: _undoLastAiTurn,
+                      child: const Text(
+                        '撤回上次修改',
+                        style: TextStyle(fontSize: 12),
                       ),
                     ),
                   ],
@@ -1253,8 +1419,7 @@ class _ContentTemplateEditorPageState
                     Expanded(
                       child: Text(
                         '文书类型已删除了 ${staleKeys.length} 个旧字段：${staleKeys.join(", ")}',
-                        style:
-                            const TextStyle(fontSize: 12, color: Colors.red),
+                        style: const TextStyle(fontSize: 12, color: Colors.red),
                       ),
                     ),
                     TextButton(
@@ -1335,7 +1500,14 @@ class _ContentTemplateEditorPageState
   }
 
   Widget _buildBottomAiBar(ColorScheme cs) {
-    final turnCount = _chatHistory.where((t) => t.role == 'user').length;
+    final turnCount = _aiSession.userTurnCount;
+    final sending = _aiSession.isSending;
+    final label = sending
+        ? _liveAiStatusText()
+        : (turnCount > 0
+            ? '继续与 AI 对话调整模板（已对话 $turnCount 轮）'
+            : 'AI 模板助手：输入要求或 @ 引用收藏文书 / 其他模板');
+
     return SafeArea(
       top: false,
       child: Container(
@@ -1348,30 +1520,41 @@ class _ContentTemplateEditorPageState
         ),
         child: InkWell(
           borderRadius: BorderRadius.circular(12),
-          onTap: () => _openAiComposer(),
+          onTap: () => _openAiChatSheet(),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             decoration: BoxDecoration(
-              color: cs.surfaceContainerLow,
+              color: sending
+                  ? cs.primaryContainer.withValues(alpha: 0.45)
+                  : cs.surfaceContainerLow,
               borderRadius: BorderRadius.circular(12),
               border: Border.all(
-                color: cs.primary.withValues(alpha: 0.25),
+                color: cs.primary.withValues(alpha: sending ? 0.5 : 0.25),
               ),
             ),
             child: Row(
               children: [
-                Icon(Icons.auto_awesome, size: 17, color: cs.primary),
+                if (sending)
+                  SizedBox(
+                    width: 15,
+                    height: 15,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: cs.primary,
+                    ),
+                  )
+                else
+                  Icon(Icons.auto_awesome, size: 17, color: cs.primary),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    turnCount > 0
-                        ? '继续与 AI 对话调整模板（已对话 $turnCount 轮）'
-                        : 'AI 助手：输入要求或 @ 引用收藏文书 / 其他模板',
+                    label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 13,
-                      color: cs.onSurfaceVariant,
+                      fontWeight: sending ? FontWeight.w500 : FontWeight.normal,
+                      color: sending ? cs.primary : cs.onSurfaceVariant,
                     ),
                   ),
                 ),
@@ -1432,16 +1615,19 @@ class _ContentTemplateEditorPageState
     final exDiff = ctrl.examplesDiff;
     final gDiff = ctrl.guidanceDiff;
 
+    final hasGuidanceDiff = gDiff != null && gDiff.hasChange;
+    final hasExamplesDiff = exDiff != null && exDiff.hasChange;
+
     final isGuidanceVisible = ctrl.showGuidance ||
         ctrl.guidance.text.trim().isNotEmpty ||
-        (gDiff != null && gDiff.hasChange);
-    final isExamplesVisible = ctrl.exampleCtrls.isNotEmpty ||
-        (exDiff != null && exDiff.hasChange);
+        hasGuidanceDiff;
+    final isExamplesVisible =
+        ctrl.exampleCtrls.isNotEmpty || hasExamplesDiff;
 
     final borderColor = switch (diffKind) {
-      DiffChangeKind.added => Colors.teal.withValues(alpha: 0.55),
-      DiffChangeKind.modified => Colors.amber.shade700.withValues(alpha: 0.65),
-      DiffChangeKind.cleared => Colors.red.shade600.withValues(alpha: 0.6),
+      DiffChangeKind.added => const Color(0xFF86EFAC),
+      DiffChangeKind.modified => const Color(0xFF86EFAC),
+      DiffChangeKind.cleared => const Color(0xFFFCA5A5),
       DiffChangeKind.none => cs.outlineVariant.withValues(alpha: 0.45),
     };
 
@@ -1489,13 +1675,7 @@ class _ContentTemplateEditorPageState
                     ],
                   ),
                 ),
-                if (diffKind != DiffChangeKind.none)
-                  DiffActionBadge(
-                    kind: diffKind,
-                    onAccept: () => setState(ctrl.acceptDiff),
-                    onRevert: () => setState(ctrl.revertDiff),
-                  )
-                else if (!widget.isReadOnly && !isAiRestricted)
+                if (!widget.isReadOnly && !isAiRestricted)
                   IconButton(
                     icon: Icon(
                       Icons.auto_awesome_outlined,
@@ -1507,7 +1687,7 @@ class _ContentTemplateEditorPageState
                     constraints:
                         const BoxConstraints(minWidth: 28, minHeight: 28),
                     padding: EdgeInsets.zero,
-                    onPressed: () => _openAiComposer(focusSlotKey: slot.key),
+                    onPressed: () => _openAiChatSheet(focusSlotKey: slot.key),
                   ),
               ],
             ),
@@ -1521,7 +1701,7 @@ class _ContentTemplateEditorPageState
                 ),
               ),
 
-            // Section 1: Guidance (equal citizen with Examples)
+            // Section 1: Guidance
             if (isGuidanceVisible) ...[
               const SizedBox(height: 8),
               Row(
@@ -1541,7 +1721,7 @@ class _ContentTemplateEditorPageState
                     ),
                   ),
                   const Spacer(),
-                  if (!widget.isReadOnly)
+                  if (!widget.isReadOnly && !hasGuidanceDiff)
                     InkWell(
                       borderRadius: BorderRadius.circular(4),
                       onTap: () {
@@ -1566,17 +1746,15 @@ class _ContentTemplateEditorPageState
                     ),
                 ],
               ),
-              const SizedBox(height: 4),
-              if (gDiff != null &&
-                  (gDiff.kind == DiffChangeKind.modified ||
-                      gDiff.kind == DiffChangeKind.cleared))
-                InlineBeforePreviewBox(
+              const SizedBox(height: 5),
+              if (hasGuidanceDiff)
+                SideBySideDiffBox(
                   beforeText: gDiff.beforeText,
-                  label: '原要求',
-                  onRestoreThis: () => setState(() {
-                    ctrl.guidance.text = ctrl.beforeGuidance!;
-                    ctrl.beforeGuidance = null;
-                  }),
+                  afterText: gDiff.afterText,
+                  beforeLabel: '原要求',
+                  afterLabel: 'AI 新版',
+                  onKeepBefore: () => setState(ctrl.revertGuidanceDiff),
+                  onKeepAfter: () => setState(ctrl.acceptGuidanceDiff),
                 ),
               Builder(
                 builder: (fieldContext) {
@@ -1640,7 +1818,7 @@ class _ContentTemplateEditorPageState
               ),
             ],
 
-            // Section 2: Examples (supports 1..N examples)
+            // Section 2: Examples (1..N)
             if (isExamplesVisible) ...[
               const SizedBox(height: 9),
               Row(
@@ -1677,17 +1855,15 @@ class _ContentTemplateEditorPageState
                     ),
                 ],
               ),
-              const SizedBox(height: 4),
-              if (exDiff != null &&
-                  (exDiff.kind == DiffChangeKind.modified ||
-                      exDiff.kind == DiffChangeKind.cleared))
-                InlineBeforePreviewBox(
+              const SizedBox(height: 5),
+              if (hasExamplesDiff)
+                SideBySideDiffBox(
                   beforeText: exDiff.beforePreviewText,
-                  label: '原范文',
-                  onRestoreThis: () => setState(() {
-                    ctrl.replaceExamples(ctrl.beforeExamples!);
-                    ctrl.beforeExamples = null;
-                  }),
+                  afterText: ctrl.currentExamplesPreview,
+                  beforeLabel: '原范文',
+                  afterLabel: 'AI 新版',
+                  onKeepBefore: () => setState(ctrl.revertExamplesDiff),
+                  onKeepAfter: () => setState(ctrl.acceptExamplesDiff),
                 ),
               for (var i = 0; i < ctrl.exampleCtrls.length; i++) ...[
                 if (i > 0) const SizedBox(height: 6),
@@ -1744,7 +1920,8 @@ class _ContentTemplateEditorPageState
                         constraints:
                             const BoxConstraints(minWidth: 28, minHeight: 34),
                         padding: EdgeInsets.zero,
-                        onPressed: () => setState(() => ctrl.removeExampleAt(i)),
+                        onPressed: () =>
+                            setState(() => ctrl.removeExampleAt(i)),
                       ),
                     ],
                   ],

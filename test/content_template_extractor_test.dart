@@ -218,8 +218,68 @@ void main() {
     });
   });
 
+  group('extractStreamingReply & multi-turn full memory', () {
+    test('incrementally decodes streaming JSON reply and detects fields section', () {
+      final s1 = ContentTemplateExtractor.extractStreamingReply(
+        '{"reply":"正在整理\\n第1',
+      );
+      expect(s1.reply, '正在整理\n第1');
+      expect(s1.writingFields, isFalse);
+
+      final s2 = ContentTemplateExtractor.extractStreamingReply(
+        '{"reply":"已按\\"原样\\"归位。","fields":{"chief":{',
+      );
+      expect(s2.reply, '已按"原样"归位。');
+      expect(s2.writingFields, isTrue);
+    });
+
+    test('buildUserTurnMemoryContent preserves full source template payload for later turns', () {
+      final otherSt = Template(
+        id: 'st_t2dm',
+        name: 'T2DM 模板结构',
+        slots: const [
+          TemplateSlot(key: 'exam', label: '查体', type: SlotType.multiline),
+        ],
+      );
+      final otherCt = ContentTemplate(
+        structureTemplateId: otherSt.id,
+        name: 'T2DM',
+        slots: {
+          'exam': const SlotContent(
+            guidance: '必须逐字保留的原始查体要求',
+            examples: ['必须逐字保留的原始查体范文'],
+          ),
+        },
+      );
+
+      final mem = ContentTemplateExtractor.buildUserTurnMemoryContent(
+        targetStructure: structure,
+        userMessage: '先参考这个模板',
+        attachments: [
+          TemplateRefAttachment(
+            id: 't_t2dm',
+            structure: otherSt,
+            content: otherCt,
+          ),
+        ],
+      );
+
+      expect(mem, contains('必须逐字保留的原始查体要求'));
+      expect(mem, contains('必须逐字保留的原始查体范文'));
+      expect(mem, contains('T2DM'));
+    });
+  });
+
   group('ExtractorConfig defaults', () {
-    test('default assistant prompt is domain-agnostic without hardcoded clinical terms', () {
+    test('default assistant prompt enforces copy fidelity and forbids fabricating examples while staying domain-agnostic', () {
+      expect(
+        ExtractorConfig.defaultAssistantPromptTemplate,
+        contains('严禁凭空编造新范文'),
+      );
+      expect(
+        ExtractorConfig.defaultAssistantPromptTemplate,
+        contains('原样照抄'),
+      );
       const forbidden = ['住院号', '阴性症状', '体征', '入院记录', '首次病程记录', '出院记录', '病种'];
       for (final term in forbidden) {
         expect(

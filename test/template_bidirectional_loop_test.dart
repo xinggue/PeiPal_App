@@ -147,6 +147,7 @@ class _ScriptedAssistant implements ContentTemplateExtractor {
   final List<TemplateAiResult> replies;
   int index = 0;
   final List<int> receivedHistoryLengths = [];
+  final List<List<TemplateChatTurn>> receivedHistories = [];
 
   _ScriptedAssistant(this.replies);
 
@@ -163,8 +164,11 @@ class _ScriptedAssistant implements ContentTemplateExtractor {
     ExtractorConfig? config,
     CancelToken? cancelToken,
     void Function(String chunk, String accumulated)? onChunk,
+    void Function(String reasoning, String partialReply, bool writingFields)?
+        onStreamState,
   }) async {
     receivedHistoryLengths.add(history.length);
+    receivedHistories.add(List<TemplateChatTurn>.from(history));
     return replies[index++];
   }
 
@@ -278,37 +282,65 @@ void main() {
       await tester.tap(find.text('open_new'));
       await tester.pumpAndSettle();
 
-      // Open AI composer via starter button
-      await tester.tap(find.text('AI 对话'));
+      // Open AI chat via prominent top Hero Card
+      expect(find.text('AI 模板助手'), findsOneWidget);
+      await tester.tap(find.text('AI 模板助手'));
       await tester.pumpAndSettle();
 
-      // Turn 1: clarification
+      // Turn 1: clarification with collapsible reasoning
       await tester.enterText(
         find.byType(TextField).last,
         '帮我起草主诉模板',
       );
-      await tester.tap(find.text('发送'));
+      await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
       await tester.pumpAndSettle();
       expect(find.text('请问需要保留2条不同范例吗？'), findsOneWidget);
       expect(assistant.receivedHistoryLengths, [0]);
+
+      // Collapse chat sheet and re-open -> history must survive intact!
+      await tester.tap(find.byIcon(Icons.keyboard_arrow_down_rounded));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('AI 模板助手'));
+      await tester.pumpAndSettle();
+      expect(find.text('请问需要保留2条不同范例吗？'), findsOneWidget);
 
       // Turn 2: confirm -> multi-turn history carries previous 2 turns
       await tester.enterText(
         find.byType(TextField).last,
         '是的，保留两条并加上数字时间要求',
       );
-      await tester.tap(find.text('发送'));
+      await tester.tap(find.byIcon(Icons.arrow_upward_rounded));
       await tester.pumpAndSettle();
       expect(assistant.receivedHistoryLengths, [0, 2]);
       expect(find.text('已写入撰写要求和2条示范文本。'), findsOneWidget);
 
-      // Return to canvas and verify both examples + diff banner appear
-      await tester.tap(find.text('查看变更'));
+      // Collapse chat to inspect side-by-side red/green diff boxes
+      await tester.tap(find.byIcon(Icons.keyboard_arrow_down_rounded));
+      await tester.pumpAndSettle();
+      await tester.drag(find.byType(ListView).first, const Offset(0, -400));
       await tester.pumpAndSettle();
       expect(find.text('示范文本 (2 条)'), findsOneWidget);
-      expect(find.text('反复胸痛3天。'), findsOneWidget);
-      expect(find.text('胸闷气短1周。'), findsOneWidget);
+      expect(find.text('留原版'), findsWidgets);
+      expect(find.text('留新版'), findsWidgets);
 
+      // Scroll back up to banner, accept all, then verify 重看末次对比 re-opens red/green boxes!
+      await tester.drag(find.byType(ListView).first, const Offset(0, 400));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('全部采纳'));
+      await tester.pumpAndSettle();
+      expect(find.text('重看末次对比'), findsOneWidget);
+      await tester.tap(find.text('重看末次对比'));
+      await tester.pumpAndSettle();
+      await tester.drag(find.byType(ListView).first, const Offset(0, -400));
+      await tester.pumpAndSettle();
+      expect(find.text('留新版'), findsWidgets);
+
+      // Accept all again, wait for top toast to dismiss, then save
+      await tester.drag(find.byType(ListView).first, const Offset(0, 400));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('全部采纳'));
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('保存'));
       await tester.pumpAndSettle();
       expect(contents.saved, hasLength(1));
