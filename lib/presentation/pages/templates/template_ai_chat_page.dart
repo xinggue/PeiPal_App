@@ -9,6 +9,7 @@ import '../../../data/services/media/app_image_picker.dart';
 import '../../../domain/models/content_template.dart';
 import '../../../domain/models/template.dart';
 import '../../../providers/providers.dart';
+import '../../widgets/chat/document_collate_sheet.dart';
 import 'template_ai_session_controller.dart';
 
 /// Doubao/DeepSeek-style conversational AI assistant sheet bound to a persistent
@@ -45,6 +46,7 @@ class TemplateAiChatSheet extends ConsumerStatefulWidget {
 class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
   final _scrollCtrl = ScrollController();
   bool _isFullScreen = false;
+  double _dragDeltaY = 0;
   int _lastTurnCount = 0;
 
   static const _emptyStarters = [
@@ -376,31 +378,60 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
     }
   }
 
-  Future<void> _runDirectOcrAttach(List<String> paths, String title) async {
-    if (paths.isEmpty) return;
+  Future<void> _openCollateAndOcr(List<String> paths) async {
+    if (paths.isEmpty || !mounted) return;
     final ocrConfig = ref.read(ocrConfigProvider);
     if (!ocrConfig.isConfigured) {
-      if (mounted) showAppToast(context, '请先在设置中配置 OCR 接口');
+      showAppToast(context, '请先在设置中配置 OCR 接口');
       return;
     }
-    showAppToast(context, '正在识别 ${paths.length} 页文字…');
-    try {
-      final clean = await _extractCleanOcr(paths);
-      if (!mounted || clean.isEmpty) return;
-      final idx = widget.controller.attachments
-              .whereType<TextSampleAttachment>()
-              .length +
-          1;
-      widget.controller.addAttachment(
-        TextSampleAttachment(
-          id: 'ocr_${DateTime.now().microsecondsSinceEpoch}',
-          title: idx == 1 ? title : '$title $idx',
-          text: clean,
-        ),
-      );
-      showAppToast(context, '已添加 OCR 文本附件');
-    } catch (e) {
-      if (mounted) showAppToast(context, 'OCR 识别失败: $e');
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      isDismissible: false,
+      enableDrag: false,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => DocumentCollateSheet(
+        initialImagePaths: paths,
+        onConfirm: (documents) {
+          if (!mounted || documents.isEmpty) return;
+          _ocrCollatedDocuments(documents);
+        },
+      ),
+    );
+  }
+
+  Future<void> _ocrCollatedDocuments(List<CollateDocument> documents) async {
+    final totalPages =
+        documents.fold<int>(0, (sum, doc) => sum + doc.imagePaths.length);
+    showAppToast(context, '正在识别 ${documents.length} 份材料（共 $totalPages 页）…');
+
+    var addedCount = 0;
+    for (final doc in documents) {
+      if (doc.imagePaths.isEmpty) continue;
+      try {
+        final clean = await _extractCleanOcr(doc.imagePaths);
+        if (!mounted || clean.isEmpty) continue;
+        final title = doc.title.trim().isNotEmpty ? doc.title.trim() : '识别文书';
+        widget.controller.addAttachment(
+          TextSampleAttachment(
+            id: 'ocr_${doc.id}_${DateTime.now().microsecondsSinceEpoch}',
+            title: title,
+            text: clean,
+          ),
+        );
+        addedCount++;
+      } catch (e) {
+        if (mounted) {
+          showAppToast(context, '「${doc.title}」识别失败: $e');
+        }
+      }
+    }
+
+    if (mounted && addedCount > 0) {
+      showAppToast(context, '已添加 $addedCount 份 OCR 文本参考');
     }
   }
 
@@ -429,7 +460,7 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
                     Expanded(
                       child: FilledButton(
                         onPressed: () => Navigator.pop(c2, false),
-                        child: const Text('完成并识别'),
+                        child: const Text('去整理并识别'),
                       ),
                     ),
                   ],
@@ -440,14 +471,14 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
           false;
     }
     if (pages.isNotEmpty && mounted) {
-      await _runDirectOcrAttach(pages, '拍照识别');
+      await _openCollateAndOcr(pages);
     }
   }
 
   Future<void> _pickGalleryOcrAndAttach() async {
     final paths = await AppImagePicker.pickMultiImages();
     if (paths.isNotEmpty && mounted) {
-      await _runDirectOcrAttach(paths, '相册识别');
+      await _openCollateAndOcr(paths);
     }
   }
 
@@ -620,63 +651,87 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // Drag handle when not full-screen
-              if (!_isFullScreen)
-                Center(
-                  child: Container(
-                    width: 36,
-                    height: 4,
-                    margin: const EdgeInsets.only(top: 8, bottom: 2),
-                    decoration: BoxDecoration(
-                      color: cs.outlineVariant.withValues(alpha: 0.7),
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                ),
-
-              // Minimal Doubao/DeepSeek-style top bar
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 6, 6, 6),
-                child: Row(
+              // Draggable top handle + header bar:
+              // swipe UP -> full screen; swipe DOWN -> 75% or collapse to canvas
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onVerticalDragStart: (_) => _dragDeltaY = 0,
+                onVerticalDragUpdate: (d) => _dragDeltaY += d.delta.dy,
+                onVerticalDragEnd: (d) {
+                  final v = d.primaryVelocity ?? 0;
+                  if (_dragDeltaY < -28 || v < -280) {
+                    if (!_isFullScreen) {
+                      setState(() => _isFullScreen = true);
+                    }
+                  } else if (_dragDeltaY > 36 || v > 280) {
+                    if (_isFullScreen) {
+                      setState(() => _isFullScreen = false);
+                    } else {
+                      Navigator.pop(context);
+                    }
+                  }
+                  _dragDeltaY = 0;
+                },
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.auto_awesome, size: 18, color: cs.primary),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'AI 模板助手 · ${widget.targetStructure.name}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
+                    Center(
+                      child: Container(
+                        width: 40,
+                        height: 4,
+                        margin: const EdgeInsets.only(top: 8, bottom: 2),
+                        decoration: BoxDecoration(
+                          color: cs.outlineVariant.withValues(alpha: 0.75),
+                          borderRadius: BorderRadius.circular(2),
                         ),
                       ),
                     ),
-                    if (ctrl.history.isNotEmpty && !ctrl.isSending)
-                      IconButton(
-                        tooltip: '清空对话',
-                        icon: const Icon(Icons.delete_sweep_outlined, size: 19),
-                        visualDensity: VisualDensity.compact,
-                        onPressed: ctrl.clearHistory,
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 6, 6, 6),
+                      child: Row(
+                        children: [
+                          Icon(Icons.auto_awesome, size: 18, color: cs.primary),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'AI 模板助手 · ${widget.targetStructure.name}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          if (ctrl.history.isNotEmpty && !ctrl.isSending)
+                            IconButton(
+                              tooltip: '清空对话',
+                              icon: const Icon(Icons.delete_sweep_outlined,
+                                  size: 19),
+                              visualDensity: VisualDensity.compact,
+                              onPressed: ctrl.clearHistory,
+                            ),
+                          IconButton(
+                            tooltip: _isFullScreen ? '退出全屏' : '全屏显示',
+                            icon: Icon(
+                              _isFullScreen
+                                  ? Icons.close_fullscreen_rounded
+                                  : Icons.open_in_full_rounded,
+                              size: 18,
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () =>
+                                setState(() => _isFullScreen = !_isFullScreen),
+                          ),
+                          IconButton(
+                            tooltip: '收起回画布',
+                            icon: const Icon(Icons.keyboard_arrow_down_rounded,
+                                size: 24),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () => Navigator.pop(context),
+                          ),
+                        ],
                       ),
-                    IconButton(
-                      tooltip: _isFullScreen ? '退出全屏' : '全屏显示',
-                      icon: Icon(
-                        _isFullScreen
-                            ? Icons.close_fullscreen_rounded
-                            : Icons.open_in_full_rounded,
-                        size: 18,
-                      ),
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () =>
-                          setState(() => _isFullScreen = !_isFullScreen),
-                    ),
-                    IconButton(
-                      tooltip: '收起回画布',
-                      icon: const Icon(Icons.keyboard_arrow_down_rounded,
-                          size: 24),
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () => Navigator.pop(context),
                     ),
                   ],
                 ),
@@ -997,35 +1052,60 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
             style: const TextStyle(fontSize: 14, height: 1.5),
           ),
           if (turn.touchedKeys.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            InkWell(
-              borderRadius: BorderRadius.circular(8),
-              onTap: () => Navigator.pop(context),
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: BoxDecoration(
-                  color: cs.primaryContainer.withValues(alpha: 0.4),
-                  borderRadius: BorderRadius.circular(8),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.fromLTRB(12, 9, 10, 9),
+              decoration: BoxDecoration(
+                color: cs.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: cs.primary.withValues(alpha: 0.25),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.compare_arrows_rounded,
-                        size: 15, color: cs.primary),
-                    const SizedBox(width: 5),
-                    Flexible(
-                      child: Text(
-                        '已更新 ${turn.touchedKeys.length} 项（${turn.touchedKeys.take(3).join("、")}${turn.touchedKeys.length > 3 ? " 等" : ""}）· 回画布勾选',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                          color: cs.primary,
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '已生成 ${turn.touchedKeys.length} 项模板改动',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: cs.onSurface,
+                          ),
                         ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${turn.touchedKeys.take(4).join("、")}${turn.touchedKeys.length > 4 ? " 等" : ""}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
                       ),
                     ),
-                  ],
-                ),
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.fact_check_outlined, size: 16),
+                    label: const Text(
+                      '查看改动',
+                      style: TextStyle(fontSize: 12.5),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -1050,7 +1130,6 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
             _CollapsibleReasoningBox(
               reasoning: ctrl.streamingReasoning.trim(),
               isStreaming: !hasReply && !ctrl.isWritingFields,
-              initiallyExpanded: true,
             ),
             const SizedBox(height: 8),
           ],
@@ -1124,12 +1203,10 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
 class _CollapsibleReasoningBox extends StatefulWidget {
   final String reasoning;
   final bool isStreaming;
-  final bool initiallyExpanded;
 
   const _CollapsibleReasoningBox({
     required this.reasoning,
     required this.isStreaming,
-    this.initiallyExpanded = false,
   });
 
   @override
@@ -1138,73 +1215,133 @@ class _CollapsibleReasoningBox extends StatefulWidget {
 }
 
 class _CollapsibleReasoningBoxState extends State<_CollapsibleReasoningBox> {
-  late bool _expanded;
+  static const int _maxCollapsedLines = 5;
+  static const double _collapsedMaxHeight = 88;
+  bool _expanded = false;
+  final _streamingScrollCtrl = ScrollController();
 
   @override
-  void initState() {
-    super.initState();
-    _expanded = widget.initiallyExpanded;
+  void didUpdateWidget(covariant _CollapsibleReasoningBox oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isStreaming &&
+        !_expanded &&
+        widget.reasoning != oldWidget.reasoning) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_streamingScrollCtrl.hasClients) {
+          _streamingScrollCtrl.jumpTo(
+            _streamingScrollCtrl.position.maxScrollExtent,
+          );
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _streamingScrollCtrl.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    return Container(
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerHighest.withValues(alpha: 0.42),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.45)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          InkWell(
+    final textStyle = TextStyle(
+      fontSize: 12,
+      height: 1.45,
+      color: cs.onSurfaceVariant.withValues(alpha: 0.85),
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final contentWidth = (constraints.maxWidth - 20).clamp(80.0, 2000.0);
+        final painter = TextPainter(
+          text: TextSpan(text: widget.reasoning, style: textStyle),
+          textDirection: Directionality.of(context),
+          maxLines: _maxCollapsedLines,
+        )..layout(maxWidth: contentWidth);
+        final exceedsLimit = painter.didExceedMaxLines;
+
+        return Container(
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerHighest.withValues(alpha: 0.42),
             borderRadius: BorderRadius.circular(10),
-            onTap: () => setState(() => _expanded = !_expanded),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.psychology_outlined,
-                    size: 14,
-                    color: cs.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 5),
-                  Text(
-                    widget.isStreaming ? '思考中…' : '已深度思考',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
-                      color: cs.onSurfaceVariant,
-                    ),
-                  ),
-                  const Spacer(),
-                  Icon(
-                    _expanded
-                        ? Icons.keyboard_arrow_up_rounded
-                        : Icons.keyboard_arrow_down_rounded,
-                    size: 16,
-                    color: cs.onSurfaceVariant,
-                  ),
-                ],
-              ),
+            border: Border.all(
+              color: cs.outlineVariant.withValues(alpha: 0.45),
             ),
           ),
-          if (_expanded)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(10, 0, 10, 9),
-              child: Text(
-                widget.reasoning,
-                style: TextStyle(
-                  fontSize: 12,
-                  height: 1.45,
-                  color: cs.onSurfaceVariant.withValues(alpha: 0.85),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: exceedsLimit
+                ? () => setState(() => _expanded = !_expanded)
+                : null,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 7, 10, 5),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.psychology_outlined,
+                        size: 14,
+                        color: cs.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        widget.isStreaming ? '思考中…' : '已深度思考',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                      const Spacer(),
+                      if (exceedsLimit) ...[
+                        Text(
+                          _expanded ? '收起' : '展开',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                        Icon(
+                          _expanded
+                              ? Icons.keyboard_arrow_up_rounded
+                              : Icons.keyboard_arrow_down_rounded,
+                          size: 16,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
-              ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+                  child: _expanded || !exceedsLimit
+                      ? Text(widget.reasoning, style: textStyle)
+                      : widget.isStreaming
+                          ? ConstrainedBox(
+                              constraints: const BoxConstraints(
+                                maxHeight: _collapsedMaxHeight,
+                              ),
+                              child: SingleChildScrollView(
+                                controller: _streamingScrollCtrl,
+                                physics: const NeverScrollableScrollPhysics(),
+                                child: Text(widget.reasoning, style: textStyle),
+                              ),
+                            )
+                          : Text(
+                              widget.reasoning,
+                              maxLines: _maxCollapsedLines,
+                              overflow: TextOverflow.ellipsis,
+                              style: textStyle,
+                            ),
+                ),
+              ],
             ),
-        ],
-      ),
+          ),
+        );
+      },
     );
   }
 }

@@ -314,16 +314,18 @@ void main() {
       expect(assistant.receivedHistoryLengths, [0, 2]);
       expect(find.text('已写入撰写要求和2条示范文本。'), findsOneWidget);
 
-      // Collapse chat to inspect side-by-side red/green diff boxes
-      await tester.tap(find.byIcon(Icons.keyboard_arrow_down_rounded));
+      // Collapse chat via the prominent 「查看改动」 button
+      expect(find.text('查看改动'), findsOneWidget);
+      await tester.tap(find.text('查看改动'));
       await tester.pumpAndSettle();
       await tester.drag(find.byType(ListView).first, const Offset(0, -400));
       await tester.pumpAndSettle();
       expect(find.text('示范文本 (2 条)'), findsOneWidget);
       expect(find.text('留原版'), findsWidgets);
-      expect(find.text('留新版'), findsWidgets);
+      expect(find.text('已选新版'), findsWidgets);
+      expect(find.text('确定保留'), findsWidgets);
 
-      // Scroll back up to banner, accept all, then verify 重看末次对比 re-opens red/green boxes!
+      // Scroll back up to banner, accept all, then verify 重看末次对比 re-opens linked red/green boxes!
       await tester.drag(find.byType(ListView).first, const Offset(0, 400));
       await tester.pumpAndSettle();
       await tester.tap(find.text('全部采纳'));
@@ -333,7 +335,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.drag(find.byType(ListView).first, const Offset(0, -400));
       await tester.pumpAndSettle();
-      expect(find.text('留新版'), findsWidgets);
+      expect(find.text('已选新版'), findsWidgets);
 
       // Accept all again, wait for top toast to dismiss, then save
       await tester.drag(find.byType(ListView).first, const Offset(0, 400));

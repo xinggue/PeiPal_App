@@ -83,9 +83,14 @@ class _FieldControllers {
   final VoidCallback onChanged;
   bool showGuidance;
 
-  /// Snapshots before AI operation for side-by-side red/green diffing.
+  /// Snapshots before AI operation + AI candidate for linked Red/Green diffing.
   List<String>? beforeExamples;
+  List<String>? aiExamplesCandidate;
+  bool examplesUseAfter = true;
+
   String? beforeGuidance;
+  String? aiGuidanceCandidate;
+  bool guidanceUseAfter = true;
 
   _FieldControllers({
     required List<String> initialExamples,
@@ -104,8 +109,9 @@ class _FieldControllers {
       .where((s) => s.isNotEmpty)
       .toList();
 
-  String get currentExamplesPreview {
-    final items = currentExamples;
+  String _formatExamplesList(List<String> list) {
+    final items =
+        list.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
     if (items.isEmpty) return '';
     if (items.length == 1) return items.first;
     return [
@@ -113,22 +119,27 @@ class _FieldControllers {
     ].join('\n');
   }
 
+  String get aiExamplesPreview =>
+      _formatExamplesList(aiExamplesCandidate ?? const []);
+
   bool get isFilled =>
       currentExamples.isNotEmpty || guidance.text.trim().isNotEmpty;
 
-  PendingListDiff? get examplesDiff => beforeExamples == null
-      ? null
-      : PendingListDiff(
-          beforeItems: beforeExamples!,
-          afterItems: currentExamples,
-        );
+  PendingListDiff? get examplesDiff =>
+      (beforeExamples == null || aiExamplesCandidate == null)
+          ? null
+          : PendingListDiff(
+              beforeItems: beforeExamples!,
+              afterItems: aiExamplesCandidate!,
+            );
 
-  PendingTextDiff? get guidanceDiff => beforeGuidance == null
-      ? null
-      : PendingTextDiff(
-          beforeText: beforeGuidance!,
-          afterText: guidance.text,
-        );
+  PendingTextDiff? get guidanceDiff =>
+      (beforeGuidance == null || aiGuidanceCandidate == null)
+          ? null
+          : PendingTextDiff(
+              beforeText: beforeGuidance!,
+              afterText: aiGuidanceCandidate!,
+            );
 
   DiffChangeKind get overallDiffKind {
     final ed = examplesDiff;
@@ -171,8 +182,36 @@ class _FieldControllers {
     }
   }
 
+  void selectBeforeGuidance() {
+    if (beforeGuidance == null) return;
+    guidanceUseAfter = false;
+    guidance.text = beforeGuidance!;
+    showGuidance = true;
+  }
+
+  void selectAfterGuidance() {
+    if (aiGuidanceCandidate == null) return;
+    guidanceUseAfter = true;
+    guidance.text = aiGuidanceCandidate!;
+    showGuidance = true;
+  }
+
+  void selectBeforeExamples() {
+    if (beforeExamples == null) return;
+    examplesUseAfter = false;
+    replaceExamples(beforeExamples!);
+  }
+
+  void selectAfterExamples() {
+    if (aiExamplesCandidate == null) return;
+    examplesUseAfter = true;
+    replaceExamples(aiExamplesCandidate!);
+  }
+
   void acceptGuidanceDiff() {
     beforeGuidance = null;
+    aiGuidanceCandidate = null;
+    guidanceUseAfter = true;
     if (guidance.text.trim().isEmpty) {
       showGuidance = false;
     }
@@ -184,10 +223,14 @@ class _FieldControllers {
       showGuidance = guidance.text.trim().isNotEmpty;
     }
     beforeGuidance = null;
+    aiGuidanceCandidate = null;
+    guidanceUseAfter = true;
   }
 
   void acceptExamplesDiff() {
     beforeExamples = null;
+    aiExamplesCandidate = null;
+    examplesUseAfter = true;
   }
 
   void revertExamplesDiff() {
@@ -195,6 +238,8 @@ class _FieldControllers {
       replaceExamples(beforeExamples!);
     }
     beforeExamples = null;
+    aiExamplesCandidate = null;
+    examplesUseAfter = true;
   }
 
   void acceptDiff() {
@@ -222,6 +267,8 @@ class _ContentTemplateEditorPageState
   late final TextEditingController _nameCtrl;
   late final TextEditingController _globalGuidanceCtrl;
   String? _beforeGlobalGuidance;
+  String? _aiGlobalGuidanceCandidate;
+  bool _globalGuidanceUseAfter = true;
 
   late final TemplateAiSessionController _aiSession;
   final List<_CanvasDiffRecord> _aiUndoStack = [];
@@ -511,7 +558,11 @@ class _ContentTemplateEditorPageState
   void _restoreCanvasSnapshot(_CanvasSnapshot snap, {bool clearDiffs = true}) {
     _nameCtrl.text = snap.name;
     _globalGuidanceCtrl.text = snap.globalGuidance;
-    if (clearDiffs) _beforeGlobalGuidance = null;
+    if (clearDiffs) {
+      _beforeGlobalGuidance = null;
+      _aiGlobalGuidanceCandidate = null;
+      _globalGuidanceUseAfter = true;
+    }
 
     for (final entry in _fieldCtrls.entries) {
       final f = snap.fields[entry.key];
@@ -523,12 +574,13 @@ class _ContentTemplateEditorPageState
     }
   }
 
-  PendingTextDiff? get _globalGuidanceDiff => _beforeGlobalGuidance == null
-      ? null
-      : PendingTextDiff(
-          beforeText: _beforeGlobalGuidance!,
-          afterText: _globalGuidanceCtrl.text,
-        );
+  PendingTextDiff? get _globalGuidanceDiff =>
+      (_beforeGlobalGuidance == null || _aiGlobalGuidanceCandidate == null)
+          ? null
+          : PendingTextDiff(
+              beforeText: _beforeGlobalGuidance!,
+              afterText: _aiGlobalGuidanceCandidate!,
+            );
 
   int _countByKind(DiffChangeKind target) {
     var count = 0;
@@ -556,6 +608,8 @@ class _ContentTemplateEditorPageState
   void _acceptAllDiffs() {
     setState(() {
       _beforeGlobalGuidance = null;
+      _aiGlobalGuidanceCandidate = null;
+      _globalGuidanceUseAfter = true;
       for (final c in _fieldCtrls.values) {
         c.acceptDiff();
       }
@@ -563,7 +617,7 @@ class _ContentTemplateEditorPageState
         _filterMode = _SlotFilterMode.all;
       }
     });
-    showAppToast(context, '已采纳全部新版内容');
+    showAppToast(context, '已采纳全部当前选中内容');
   }
 
   void _revertAllDiffs() {
@@ -571,6 +625,8 @@ class _ContentTemplateEditorPageState
       if (_beforeGlobalGuidance != null) {
         _globalGuidanceCtrl.text = _beforeGlobalGuidance!;
         _beforeGlobalGuidance = null;
+        _aiGlobalGuidanceCandidate = null;
+        _globalGuidanceUseAfter = true;
       }
       for (final c in _fieldCtrls.values) {
         c.revertDiff();
@@ -601,6 +657,8 @@ class _ContentTemplateEditorPageState
       _restoreCanvasSnapshot(last.after, clearDiffs: true);
       if (last.before.globalGuidance.trim() != last.after.globalGuidance.trim()) {
         _beforeGlobalGuidance = last.before.globalGuidance;
+        _aiGlobalGuidanceCandidate = last.after.globalGuidance;
+        _globalGuidanceUseAfter = true;
       }
       for (final entry in _fieldCtrls.entries) {
         final ctrl = entry.value;
@@ -613,16 +671,20 @@ class _ContentTemplateEditorPageState
 
         if (bG.trim() != aG.trim()) {
           ctrl.beforeGuidance = bG;
+          ctrl.aiGuidanceCandidate = aG;
+          ctrl.guidanceUseAfter = true;
           ctrl.showGuidance = true;
         }
         final sameEx = bEx.length == aEx.length &&
             List.generate(bEx.length, (i) => bEx[i] == aEx[i]).every((v) => v);
         if (!sameEx) {
           ctrl.beforeExamples = List<String>.from(bEx);
+          ctrl.aiExamplesCandidate = List<String>.from(aEx);
+          ctrl.examplesUseAfter = true;
         }
       }
     });
-    showAppToast(context, '已重新展开末次对比，可左右勾选保留');
+    showAppToast(context, '已重新展开末次对比，可左右切换保留');
   }
 
   Map<String, TemplateSlotDraft> _collectCurrentDrafts() {
@@ -651,6 +713,8 @@ class _ContentTemplateEditorPageState
         final oldGlobal = _globalGuidanceCtrl.text;
         if (oldGlobal.trim().isNotEmpty) {
           _beforeGlobalGuidance ??= oldGlobal;
+          _aiGlobalGuidanceCandidate = '';
+          _globalGuidanceUseAfter = true;
           _globalGuidanceCtrl.text = '';
           anyChanged = true;
         }
@@ -659,6 +723,8 @@ class _ContentTemplateEditorPageState
         final oldGlobal = _globalGuidanceCtrl.text;
         if (newGlobal.isNotEmpty && newGlobal != oldGlobal.trim()) {
           _beforeGlobalGuidance ??= oldGlobal;
+          _aiGlobalGuidanceCandidate = newGlobal;
+          _globalGuidanceUseAfter = true;
           _globalGuidanceCtrl.text = newGlobal;
           anyChanged = true;
         }
@@ -675,6 +741,8 @@ class _ContentTemplateEditorPageState
         if (patch.clearGuidance) {
           if (oldG.trim().isNotEmpty) {
             ctrl.beforeGuidance ??= oldG;
+            ctrl.aiGuidanceCandidate = '';
+            ctrl.guidanceUseAfter = true;
             ctrl.guidance.text = '';
             ctrl.showGuidance = true;
             anyChanged = true;
@@ -683,6 +751,8 @@ class _ContentTemplateEditorPageState
           final newG = patch.guidance!.trim();
           if (newG != oldG.trim()) {
             ctrl.beforeGuidance ??= oldG;
+            ctrl.aiGuidanceCandidate = newG;
+            ctrl.guidanceUseAfter = true;
             ctrl.guidance.text = newG;
             ctrl.showGuidance = true;
             anyChanged = true;
@@ -692,6 +762,8 @@ class _ContentTemplateEditorPageState
         if (patch.clearExamples) {
           if (oldEx.isNotEmpty) {
             ctrl.beforeExamples ??= oldEx;
+            ctrl.aiExamplesCandidate = const [];
+            ctrl.examplesUseAfter = true;
             ctrl.replaceExamples(const []);
             anyChanged = true;
           }
@@ -705,6 +777,8 @@ class _ContentTemplateEditorPageState
                   .every((v) => v);
           if (!same) {
             ctrl.beforeExamples ??= oldEx;
+            ctrl.aiExamplesCandidate = List<String>.from(newEx);
+            ctrl.examplesUseAfter = true;
             ctrl.replaceExamples(newEx);
             anyChanged = true;
           }
@@ -743,6 +817,7 @@ class _ContentTemplateEditorPageState
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      enableDrag: false,
       backgroundColor: Colors.transparent,
       builder: (_) => TemplateAiChatSheet(
         controller: _aiSession,
@@ -1273,52 +1348,67 @@ class _ContentTemplateEditorPageState
                     ],
                   ),
                   const SizedBox(height: 6),
-                  if (globalDiff != null && globalDiff.hasChange)
-                    SideBySideDiffBox(
-                      beforeText: globalDiff.beforeText,
-                      afterText: globalDiff.afterText,
-                      beforeLabel: '原全文要求',
-                      afterLabel: 'AI 新版',
-                      onKeepBefore: () => setState(() {
-                        _globalGuidanceCtrl.text = _beforeGlobalGuidance!;
-                        _beforeGlobalGuidance = null;
-                      }),
-                      onKeepAfter: () => setState(() {
-                        _beforeGlobalGuidance = null;
-                      }),
-                    ),
-                  TextField(
-                    controller: _globalGuidanceCtrl,
-                    readOnly: widget.isReadOnly,
-                    maxLines: 3,
-                    minLines: 1,
-                    style: const TextStyle(fontSize: 13.5),
-                    decoration: InputDecoration(
-                      hintText: '整体口吻、格式规范、注意事项等…',
-                      hintStyle: TextStyle(
-                        fontSize: 13,
-                        color: cs.onSurfaceVariant.withValues(alpha: 0.5),
-                      ),
-                      filled: true,
-                      fillColor: cs.surface,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(9),
-                        borderSide: BorderSide(
-                          color: cs.outlineVariant.withValues(alpha: 0.6),
+                  Builder(
+                    builder: (_) {
+                      final field = TextField(
+                        controller: _globalGuidanceCtrl,
+                        readOnly: widget.isReadOnly,
+                        maxLines: 3,
+                        minLines: 1,
+                        style: const TextStyle(fontSize: 13.5),
+                        decoration: InputDecoration(
+                          hintText: '整体口吻、格式规范、注意事项等…',
+                          hintStyle: TextStyle(
+                            fontSize: 13,
+                            color: cs.onSurfaceVariant.withValues(alpha: 0.5),
+                          ),
+                          filled: true,
+                          fillColor: cs.surface,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(9),
+                            borderSide: BorderSide(
+                              color: cs.outlineVariant.withValues(alpha: 0.6),
+                            ),
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(9),
+                            borderSide: BorderSide(
+                              color: cs.outlineVariant.withValues(alpha: 0.6),
+                            ),
+                          ),
+                          isDense: true,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 10,
+                          ),
                         ),
-                      ),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(9),
-                        borderSide: BorderSide(
-                          color: cs.outlineVariant.withValues(alpha: 0.6),
-                        ),
-                      ),
-                      isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                    ),
+                      );
+                      if (globalDiff != null && globalDiff.hasChange) {
+                        return LinkedDiffEditorBox(
+                          beforeText: globalDiff.beforeText,
+                          afterText: globalDiff.afterText,
+                          beforeLabel: '原全文要求',
+                          afterLabel: 'AI 新版',
+                          isAfterSelected: _globalGuidanceUseAfter,
+                          onSelectBefore: () => setState(() {
+                            _globalGuidanceUseAfter = false;
+                            _globalGuidanceCtrl.text = _beforeGlobalGuidance!;
+                          }),
+                          onSelectAfter: () => setState(() {
+                            _globalGuidanceUseAfter = true;
+                            _globalGuidanceCtrl.text =
+                                _aiGlobalGuidanceCandidate!;
+                          }),
+                          onConfirmSelection: () => setState(() {
+                            _beforeGlobalGuidance = null;
+                            _aiGlobalGuidanceCandidate = null;
+                            _globalGuidanceUseAfter = true;
+                          }),
+                          editorChild: field,
+                        );
+                      }
+                      return field;
+                    },
                   ),
                 ],
               ),
@@ -1747,18 +1837,9 @@ class _ContentTemplateEditorPageState
                 ],
               ),
               const SizedBox(height: 5),
-              if (hasGuidanceDiff)
-                SideBySideDiffBox(
-                  beforeText: gDiff.beforeText,
-                  afterText: gDiff.afterText,
-                  beforeLabel: '原要求',
-                  afterLabel: 'AI 新版',
-                  onKeepBefore: () => setState(ctrl.revertGuidanceDiff),
-                  onKeepAfter: () => setState(ctrl.acceptGuidanceDiff),
-                ),
               Builder(
                 builder: (fieldContext) {
-                  return TextField(
+                  final guidanceEditor = TextField(
                     controller: ctrl.guidance,
                     readOnly: widget.isReadOnly,
                     maxLines: null,
@@ -1771,7 +1852,9 @@ class _ContentTemplateEditorPageState
                         color: cs.onSurfaceVariant.withValues(alpha: 0.45),
                       ),
                       filled: true,
-                      fillColor: cs.primaryContainer.withValues(alpha: 0.12),
+                      fillColor: hasGuidanceDiff
+                          ? cs.surface
+                          : cs.primaryContainer.withValues(alpha: 0.12),
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(8),
                         borderSide: BorderSide(
@@ -1814,6 +1897,23 @@ class _ContentTemplateEditorPageState
                       }
                     },
                   );
+                  if (hasGuidanceDiff) {
+                    return LinkedDiffEditorBox(
+                      beforeText: gDiff.beforeText,
+                      afterText: gDiff.afterText,
+                      beforeLabel: '原要求',
+                      afterLabel: 'AI 新版',
+                      isAfterSelected: ctrl.guidanceUseAfter,
+                      onSelectBefore: () =>
+                          setState(ctrl.selectBeforeGuidance),
+                      onSelectAfter: () =>
+                          setState(ctrl.selectAfterGuidance),
+                      onConfirmSelection: () =>
+                          setState(ctrl.acceptGuidanceDiff),
+                      editorChild: guidanceEditor,
+                    );
+                  }
+                  return guidanceEditor;
                 },
               ),
             ],
@@ -1856,77 +1956,125 @@ class _ContentTemplateEditorPageState
                 ],
               ),
               const SizedBox(height: 5),
-              if (hasExamplesDiff)
-                SideBySideDiffBox(
-                  beforeText: exDiff.beforePreviewText,
-                  afterText: ctrl.currentExamplesPreview,
-                  beforeLabel: '原范文',
-                  afterLabel: 'AI 新版',
-                  onKeepBefore: () => setState(ctrl.revertExamplesDiff),
-                  onKeepAfter: () => setState(ctrl.acceptExamplesDiff),
-                ),
-              for (var i = 0; i < ctrl.exampleCtrls.length; i++) ...[
-                if (i > 0) const SizedBox(height: 6),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: ctrl.exampleCtrls[i],
-                        readOnly: widget.isReadOnly,
-                        maxLines: null,
-                        minLines: 1,
-                        style: const TextStyle(fontSize: 13.5, height: 1.4),
-                        decoration: InputDecoration(
-                          hintText: ctrl.exampleCtrls.length > 1
-                              ? '范例 ${i + 1}…'
-                              : '该字段的示范文本…',
-                          hintStyle: TextStyle(
-                            fontSize: 12.5,
-                            color: cs.onSurfaceVariant.withValues(alpha: 0.45),
-                          ),
-                          filled: true,
-                          fillColor: cs.surface,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(8),
-                            borderSide: BorderSide(
-                              color: cs.outlineVariant.withValues(alpha: 0.5),
-                            ),
-                          ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(8),
-                            borderSide: BorderSide(
-                              color: cs.outlineVariant.withValues(alpha: 0.5),
-                            ),
-                          ),
-                          isDense: true,
-                          contentPadding: const EdgeInsets.symmetric(
+              Builder(
+                builder: (_) {
+                  final examplesEditor = Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (ctrl.exampleCtrls.isEmpty)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
                             horizontal: 11,
                             vertical: 9,
                           ),
+                          decoration: BoxDecoration(
+                            color: cs.surface,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: cs.outlineVariant.withValues(alpha: 0.45),
+                            ),
+                          ),
+                          child: Text(
+                            '（当前无示范文本）',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: cs.onSurfaceVariant.withValues(alpha: 0.6),
+                            ),
+                          ),
                         ),
-                      ),
-                    ),
-                    if (!widget.isReadOnly) ...[
-                      const SizedBox(width: 4),
-                      IconButton(
-                        icon: Icon(
-                          Icons.close_rounded,
-                          size: 16,
-                          color: cs.onSurfaceVariant.withValues(alpha: 0.7),
+                      for (var i = 0; i < ctrl.exampleCtrls.length; i++) ...[
+                        if (i > 0) const SizedBox(height: 6),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: ctrl.exampleCtrls[i],
+                                readOnly: widget.isReadOnly,
+                                maxLines: null,
+                                minLines: 1,
+                                style: const TextStyle(
+                                  fontSize: 13.5,
+                                  height: 1.4,
+                                ),
+                                decoration: InputDecoration(
+                                  hintText: ctrl.exampleCtrls.length > 1
+                                      ? '范例 ${i + 1}…'
+                                      : '该字段的示范文本…',
+                                  hintStyle: TextStyle(
+                                    fontSize: 12.5,
+                                    color: cs.onSurfaceVariant
+                                        .withValues(alpha: 0.45),
+                                  ),
+                                  filled: true,
+                                  fillColor: cs.surface,
+                                  border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                    borderSide: BorderSide(
+                                      color: cs.outlineVariant
+                                          .withValues(alpha: 0.5),
+                                    ),
+                                  ),
+                                  enabledBorder: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(8),
+                                    borderSide: BorderSide(
+                                      color: cs.outlineVariant
+                                          .withValues(alpha: 0.5),
+                                    ),
+                                  ),
+                                  isDense: true,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 11,
+                                    vertical: 9,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            if (!widget.isReadOnly) ...[
+                              const SizedBox(width: 4),
+                              IconButton(
+                                icon: Icon(
+                                  Icons.close_rounded,
+                                  size: 16,
+                                  color: cs.onSurfaceVariant
+                                      .withValues(alpha: 0.7),
+                                ),
+                                tooltip: '移除此条范例',
+                                visualDensity: VisualDensity.compact,
+                                constraints: const BoxConstraints(
+                                  minWidth: 28,
+                                  minHeight: 34,
+                                ),
+                                padding: EdgeInsets.zero,
+                                onPressed: () =>
+                                    setState(() => ctrl.removeExampleAt(i)),
+                              ),
+                            ],
+                          ],
                         ),
-                        tooltip: '移除此条范例',
-                        visualDensity: VisualDensity.compact,
-                        constraints:
-                            const BoxConstraints(minWidth: 28, minHeight: 34),
-                        padding: EdgeInsets.zero,
-                        onPressed: () =>
-                            setState(() => ctrl.removeExampleAt(i)),
-                      ),
+                      ],
                     ],
-                  ],
-                ),
-              ],
+                  );
+
+                  if (hasExamplesDiff) {
+                    return LinkedDiffEditorBox(
+                      beforeText: exDiff.beforePreviewText,
+                      afterText: ctrl.aiExamplesPreview,
+                      beforeLabel: '原范文',
+                      afterLabel: 'AI 新版',
+                      isAfterSelected: ctrl.examplesUseAfter,
+                      onSelectBefore: () =>
+                          setState(ctrl.selectBeforeExamples),
+                      onSelectAfter: () =>
+                          setState(ctrl.selectAfterExamples),
+                      onConfirmSelection: () =>
+                          setState(ctrl.acceptExamplesDiff),
+                      editorChild: examplesEditor,
+                    );
+                  }
+                  return examplesEditor;
+                },
+              ),
             ],
 
             // Compact one-tap chips for collapsed unfilled sections
