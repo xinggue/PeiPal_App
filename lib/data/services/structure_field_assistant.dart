@@ -12,12 +12,22 @@ class StructureFieldAttachment {
   final String id;
   final String title;
   final String text;
+  final List<String> imagePaths;
 
   const StructureFieldAttachment({
     required this.id,
     required this.title,
     required this.text,
+    this.imagePaths = const [],
   });
+
+  StructureFieldAttachment copyWith({String? title, String? text}) =>
+      StructureFieldAttachment(
+        id: id,
+        title: title ?? this.title,
+        text: text ?? this.text,
+        imagePaths: imagePaths,
+      );
 }
 
 /// One newly suggested field proposed by the AI assistant (strictly add-only).

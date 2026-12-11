@@ -383,8 +383,8 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
           PipelineNode(
             label: _slots[i].label,
             slotKeys: [_slots[i].key],
-            col: 1,
-            row: i,
+            col: 0,
+            row: i + 1,
           ),
         );
       }
@@ -648,12 +648,12 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
 
                   // 2. Unified Aligned Info & Subpages Card
                   Material(
-                    color: cs.surfaceContainerLow,
+                    color: cs.surface,
                     clipBehavior: Clip.antiAlias,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
                       side: BorderSide(
-                        color: cs.outlineVariant.withValues(alpha: 0.45),
+                        color: cs.outlineVariant.withValues(alpha: 0.5),
                       ),
                     ),
                     child: Column(
@@ -710,10 +710,10 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                   Container(
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
-                      color: cs.surfaceContainerLow,
+                      color: cs.surface,
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(
-                        color: cs.outlineVariant.withValues(alpha: 0.45),
+                        color: cs.outlineVariant.withValues(alpha: 0.5),
                       ),
                     ),
                     child: Column(
@@ -817,14 +817,14 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                   ),
                   const SizedBox(height: 6),
 
-                  // 5. Noise-Free Reorderable Field List + Inline Quick-Add Bar
+                  // 5. Pure-White Spacious Reorderable Field List + Inline Quick-Add Bar
                   Material(
-                    color: cs.surfaceContainerLow,
+                    color: cs.surface,
                     clipBehavior: Clip.antiAlias,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(14),
                       side: BorderSide(
-                        color: cs.outlineVariant.withValues(alpha: 0.45),
+                        color: cs.outlineVariant.withValues(alpha: 0.5),
                       ),
                     ),
                     child: Column(
@@ -832,12 +832,12 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                       children: [
                         if (_slots.isEmpty)
                           Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 22, 16, 18),
+                            padding: const EdgeInsets.fromLTRB(16, 28, 16, 24),
                             child: Text(
                               '暂无字段，可在下方直接输入添加，或点击上方 AI 字段助手批量提取',
                               textAlign: TextAlign.center,
                               style: TextStyle(
-                                fontSize: 12.5,
+                                fontSize: 13.5,
                                 color: cs.onSurfaceVariant,
                               ),
                             ),
@@ -861,16 +861,15 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                               catalogNameById,
                             ),
                           ),
-                        // Inline Quick-Add Row
+                        // Inline Quick-Add Row (clean white surface)
                         Container(
-                          padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
+                          padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
                           decoration: BoxDecoration(
-                            color: cs.surfaceContainerHighest
-                                .withValues(alpha: 0.35),
+                            color: cs.surface,
                             border: Border(
                               top: BorderSide(
                                 color:
-                                    cs.outlineVariant.withValues(alpha: 0.4),
+                                    cs.outlineVariant.withValues(alpha: 0.45),
                               ),
                             ),
                           ),
@@ -1052,13 +1051,13 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
           });
         },
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+          padding: const EdgeInsets.fromLTRB(14, 14, 8, 14),
           child: Row(
             children: [
               if (_selectMode)
                 SizedBox(
-                  width: 28,
-                  height: 24,
+                  width: 30,
+                  height: 28,
                   child: Checkbox(
                     value: isSelected,
                     visualDensity: VisualDensity.compact,
@@ -1073,33 +1072,33 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                 )
               else
                 Container(
-                  width: 24,
-                  height: 24,
+                  width: 28,
+                  height: 28,
                   decoration: BoxDecoration(
-                    color: cs.surfaceContainerHighest.withValues(alpha: 0.7),
+                    color: cs.primaryContainer.withValues(alpha: 0.45),
                     shape: BoxShape.circle,
                   ),
                   alignment: Alignment.center,
                   child: Text(
                     '${index + 1}',
                     style: TextStyle(
-                      fontSize: 11,
+                      fontSize: 12.5,
                       fontWeight: FontWeight.w600,
-                      color: cs.onSurfaceVariant,
+                      color: cs.primary,
                     ),
                   ),
                 ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 12),
               Expanded(
                 child: Wrap(
                   spacing: 6,
-                  runSpacing: 4,
+                  runSpacing: 5,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(
                       slot.label,
                       style: const TextStyle(
-                        fontSize: 14,
+                        fontSize: 15.5,
                         fontWeight: FontWeight.w500,
                       ),
                     ),
@@ -1113,7 +1112,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                   padding: const EdgeInsets.all(6),
                   child: Icon(
                     Icons.drag_handle_rounded,
-                    size: 19,
+                    size: 22,
                     color: cs.onSurfaceVariant.withValues(alpha: 0.55),
                   ),
                 ),
@@ -1145,7 +1144,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
         ),
     };
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
       decoration: BoxDecoration(
         color: bg,
         borderRadius: BorderRadius.circular(5),
@@ -1153,7 +1152,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
       child: Text(
         tag.label,
         style: TextStyle(
-          fontSize: 11,
+          fontSize: 11.5,
           fontWeight: FontWeight.w500,
           color: fg,
         ),

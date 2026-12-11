@@ -4,10 +4,13 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../data/services/api/api_service.dart';
 import '../../../data/services/structure_field_assistant.dart';
 import '../../../domain/models/catalog_definition.dart';
 import '../../../domain/models/template.dart';
 import '../../../providers/providers.dart';
+import '../../widgets/chat/document_collate_sheet.dart';
+import 'ai_attachment_strip.dart';
 
 /// Persistent session controller for the add-only AI field assistant on
 /// [TemplateEditorPage]. Survives collapsing/closing the chat sheet without
@@ -24,6 +27,8 @@ class StructureAiSessionController extends ChangeNotifier {
 
   final List<StructureChatTurn> _history = [];
   final List<StructureFieldAttachment> _attachments = [];
+  final List<PendingOcrJob> _pendingOcrs = [];
+  final Set<String> _dismissedOcrIds = {};
 
   /// Per assistant-turn index (index in [_history]): currently checked suggestion indices.
   final Map<int, Set<int>> _selectedByTurn = {};
@@ -49,6 +54,8 @@ class StructureAiSessionController extends ChangeNotifier {
   List<StructureChatTurn> get history => List.unmodifiable(_history);
   List<StructureFieldAttachment> get attachments =>
       List.unmodifiable(_attachments);
+  List<PendingOcrJob> get pendingOcrs => List.unmodifiable(_pendingOcrs);
+  bool get hasRunningOcr => _pendingOcrs.any((j) => j.isRunning);
   bool get isSending => _isSending;
   String get streamingReasoning => _streamingReasoning;
   String get streamingReply => _streamingReply;
@@ -68,6 +75,75 @@ class StructureAiSessionController extends ChangeNotifier {
   void removeAttachment(String id) {
     _attachments.removeWhere((a) => a.id == id);
     _safeNotify();
+  }
+
+  void updateTextAttachment(String id, String newText) {
+    final idx = _attachments.indexWhere((a) => a.id == id);
+    if (idx < 0) return;
+    _attachments[idx] = _attachments[idx].copyWith(text: newText);
+    _safeNotify();
+  }
+
+  void dismissPendingOcr(String id) {
+    _dismissedOcrIds.add(id);
+    _pendingOcrs.removeWhere((j) => j.id == id);
+    _safeNotify();
+  }
+
+  /// Runs OCR for collated documents inside the session lifecycle so live
+  /// progress (`1/N`) shows inside the composer and survives collapsing.
+  Future<void> runCollatedOcr(List<CollateDocument> documents) async {
+    final jobs = <PendingOcrJob>[];
+    for (final doc in documents) {
+      if (doc.imagePaths.isEmpty) continue;
+      final title = doc.title.trim().isNotEmpty ? doc.title.trim() : '表单识别';
+      final job = PendingOcrJob(
+        id: 'ocr_${doc.id}_${DateTime.now().microsecondsSinceEpoch}',
+        title: title,
+        imagePaths: List<String>.from(doc.imagePaths),
+        currentPage: 1,
+        totalPages: doc.imagePaths.length,
+      );
+      jobs.add(job);
+      _pendingOcrs.add(job);
+    }
+    if (jobs.isEmpty) return;
+    _safeNotify();
+
+    for (final job in jobs) {
+      if (_disposed || _dismissedOcrIds.contains(job.id)) continue;
+      try {
+        final raw = await ref.read(apiServiceProvider).extractTextFromImages(
+              job.imagePaths,
+              onPageProgress: (cur, total) {
+                if (_disposed || _dismissedOcrIds.contains(job.id)) return;
+                job.currentPage = cur;
+                _safeNotify();
+              },
+            );
+        if (_disposed || _dismissedOcrIds.contains(job.id)) continue;
+        final clean = ApiService.stripOcrProviderHeader(raw);
+        _pendingOcrs.removeWhere((j) => j.id == job.id);
+        if (clean.isEmpty) {
+          onToast?.call('「${job.title}」未识别到文字');
+        } else {
+          addAttachment(
+            StructureFieldAttachment(
+              id: job.id,
+              title: job.title,
+              text: clean,
+              imagePaths: job.imagePaths,
+            ),
+          );
+        }
+        _safeNotify();
+      } catch (e) {
+        if (_disposed || _dismissedOcrIds.contains(job.id)) continue;
+        job.error = '$e';
+        _safeNotify();
+        onToast?.call('「${job.title}」识别失败: $e');
+      }
+    }
   }
 
   void clearHistory() {
@@ -145,6 +221,10 @@ class StructureAiSessionController extends ChangeNotifier {
 
   Future<void> send({String? overrideMessage}) async {
     if (_isSending || _disposed) return;
+    if (hasRunningOcr) {
+      onToast?.call('图片正在识别中，请稍候完成后再发送');
+      return;
+    }
     if (!ref.read(llmConfigProvider).isConfigured) {
       onToast?.call('请先在设置中配置 API 密钥');
       return;

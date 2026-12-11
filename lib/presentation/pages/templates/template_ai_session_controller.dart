@@ -4,9 +4,12 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../data/services/api/api_service.dart';
 import '../../../data/services/content_template_extractor.dart';
 import '../../../domain/models/template.dart';
 import '../../../providers/providers.dart';
+import '../../widgets/chat/document_collate_sheet.dart';
+import 'ai_attachment_strip.dart';
 
 /// Holds the multi-turn AI chat session state for one [ContentTemplateEditorPage]
 /// lifetime so minimizing/closing the chat UI NEVER cancels in-flight streaming
@@ -24,6 +27,8 @@ class TemplateAiSessionController extends ChangeNotifier {
 
   final List<TemplateChatTurn> _history = [];
   final List<TemplateAiAttachment> _attachments = [];
+  final List<PendingOcrJob> _pendingOcrs = [];
+  final Set<String> _dismissedOcrIds = {};
   String? _focusSlotKey;
 
   bool _isSending = false;
@@ -46,6 +51,8 @@ class TemplateAiSessionController extends ChangeNotifier {
 
   List<TemplateChatTurn> get history => List.unmodifiable(_history);
   List<TemplateAiAttachment> get attachments => List.unmodifiable(_attachments);
+  List<PendingOcrJob> get pendingOcrs => List.unmodifiable(_pendingOcrs);
+  bool get hasRunningOcr => _pendingOcrs.any((j) => j.isRunning);
   String? get focusSlotKey => _focusSlotKey;
   bool get isSending => _isSending;
   String get streamingReasoning => _streamingReasoning;
@@ -81,6 +88,79 @@ class TemplateAiSessionController extends ChangeNotifier {
     _safeNotify();
   }
 
+  void updateTextAttachment(String id, String newText) {
+    final idx = _attachments.indexWhere((a) => a.id == id);
+    if (idx < 0) return;
+    final current = _attachments[idx];
+    if (current is TextSampleAttachment) {
+      _attachments[idx] = current.copyWith(text: newText);
+      _safeNotify();
+    }
+  }
+
+  void dismissPendingOcr(String id) {
+    _dismissedOcrIds.add(id);
+    _pendingOcrs.removeWhere((j) => j.id == id);
+    _safeNotify();
+  }
+
+  /// Runs OCR for collated multi-page documents inside the session lifecycle so
+  /// live page progress (`1/N`) displays inside the composer and never drops
+  /// if the user collapses the chat sheet.
+  Future<void> runCollatedOcr(List<CollateDocument> documents) async {
+    final jobs = <PendingOcrJob>[];
+    for (final doc in documents) {
+      if (doc.imagePaths.isEmpty) continue;
+      final title = doc.title.trim().isNotEmpty ? doc.title.trim() : '识别文书';
+      final job = PendingOcrJob(
+        id: 'ocr_${doc.id}_${DateTime.now().microsecondsSinceEpoch}',
+        title: title,
+        imagePaths: List<String>.from(doc.imagePaths),
+        currentPage: 1,
+        totalPages: doc.imagePaths.length,
+      );
+      jobs.add(job);
+      _pendingOcrs.add(job);
+    }
+    if (jobs.isEmpty) return;
+    _safeNotify();
+
+    for (final job in jobs) {
+      if (_disposed || _dismissedOcrIds.contains(job.id)) continue;
+      try {
+        final raw = await ref.read(apiServiceProvider).extractTextFromImages(
+              job.imagePaths,
+              onPageProgress: (cur, total) {
+                if (_disposed || _dismissedOcrIds.contains(job.id)) return;
+                job.currentPage = cur;
+                _safeNotify();
+              },
+            );
+        if (_disposed || _dismissedOcrIds.contains(job.id)) continue;
+        final clean = ApiService.stripOcrProviderHeader(raw);
+        _pendingOcrs.removeWhere((j) => j.id == job.id);
+        if (clean.isEmpty) {
+          onToast?.call('「${job.title}」未识别到文字');
+        } else {
+          addAttachment(
+            TextSampleAttachment(
+              id: job.id,
+              title: job.title,
+              text: clean,
+              imagePaths: job.imagePaths,
+            ),
+          );
+        }
+        _safeNotify();
+      } catch (e) {
+        if (_disposed || _dismissedOcrIds.contains(job.id)) continue;
+        job.error = '$e';
+        _safeNotify();
+        onToast?.call('「${job.title}」识别失败: $e');
+      }
+    }
+  }
+
   void prime({
     List<TemplateAiAttachment> attachments = const [],
     String? prompt,
@@ -114,6 +194,10 @@ class TemplateAiSessionController extends ChangeNotifier {
   /// Continues running even if the chat overlay is collapsed/minimized.
   Future<void> send({String? overrideMessage}) async {
     if (_isSending || _disposed) return;
+    if (hasRunningOcr) {
+      onToast?.call('图片正在识别中，请稍候完成后再发送');
+      return;
+    }
     if (!ref.read(llmConfigProvider).isConfigured) {
       onToast?.call('请先在设置中配置 API 密钥');
       return;

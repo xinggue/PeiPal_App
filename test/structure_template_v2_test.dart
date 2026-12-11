@@ -6,6 +6,7 @@ import 'package:peipal/domain/models/catalog_definition.dart';
 import 'package:peipal/domain/models/pipeline_graph.dart';
 import 'package:peipal/domain/models/structure_field_summary.dart';
 import 'package:peipal/domain/models/template.dart';
+import 'package:peipal/presentation/pages/templates/ai_attachment_strip.dart';
 import 'package:peipal/presentation/pages/templates/template_editor_page.dart';
 import 'package:peipal/providers/providers.dart';
 import 'package:peipal/providers/storefront_compliance_provider.dart';
@@ -81,7 +82,7 @@ void main() {
       expect(graph.nextGroupId(), 6);
     });
 
-    test('autoLayout orders columns by longest path depth', () {
+    test('autoLayout orders layers vertically (top-to-bottom) for portrait screens', () {
       final start = PipelineNode(id: 'start', label: '起点', col: 4, row: 4);
       final n1 = PipelineNode(id: 'n1', label: '提取', slotKeys: ['s1'], col: 0, row: 0);
       final n2 = PipelineNode(id: 'n2', label: '诊断', slotKeys: ['s3'], col: 0, row: 0);
@@ -94,9 +95,12 @@ void main() {
       );
 
       graph.autoLayout();
+      expect(start.row, 0);
+      expect(n1.row, 1);
+      expect(n2.row, 2);
       expect(start.col, 0);
-      expect(n1.col, 1);
-      expect(n2.col, 2);
+      expect(n1.col, 0);
+      expect(n2.col, 0);
     });
 
     test('pruneDeletedSlots and unassignedSlots stay in sync', () {
@@ -233,7 +237,17 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('自动排布'), findsOneWidget);
-      expect(find.textContaining('拓扑序：'), findsOneWidget);
+      // Bottom topological footer is intentionally hidden
+      expect(find.textContaining('拓扑序：'), findsNothing);
+
+      // Long-pressing a node opens the intuitive context menu
+      await tester.longPress(find.text('主诉').first);
+      await tester.pumpAndSettle();
+      expect(find.text('编辑节点'), findsOneWidget);
+      expect(find.text('从此处连线'), findsOneWidget);
+      expect(find.text('删除节点'), findsOneWidget);
+      Navigator.of(tester.element(find.text('编辑节点'))).pop();
+      await tester.pumpAndSettle();
 
       // Return to main page cleanly
       await tester.tap(find.text('完成'));
@@ -251,7 +265,7 @@ void main() {
         pipeline: PipelineGraph(
           nodes: [
             PipelineNode(id: 's', label: '起点', col: 0, row: 0),
-            PipelineNode(id: 'n1', label: '主诉', slotKeys: ['主诉'], col: 1, row: 0),
+            PipelineNode(id: 'n1', label: '主诉', slotKeys: ['主诉'], col: 0, row: 1),
           ],
           edges: const [PipelineEdge(from: 's', to: 'n1')],
         ),
@@ -275,8 +289,72 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.textContaining('预览文书类型'), findsOneWidget);
-      expect(find.textContaining('拓扑序：'), findsOneWidget);
+      expect(find.text('#1'), findsOneWidget);
       expect(find.text('AI 字段助手'), findsNothing);
+    });
+  });
+
+  group('In-composer OCR attachment strip & preview', () {
+    test('PendingOcrJob formats multi-page progress and failure status', () {
+      final job = PendingOcrJob(
+        id: 'j1',
+        title: '检查单',
+        imagePaths: const ['/tmp/a.jpg', '/tmp/b.jpg', '/tmp/c.jpg'],
+        currentPage: 1,
+        totalPages: 3,
+      );
+      expect(job.statusLabel, '识别中 1/3');
+      job.currentPage = 2;
+      expect(job.statusLabel, '识别中 2/3');
+      job.error = 'network error';
+      expect(job.isFailed, isTrue);
+      expect(job.statusLabel, '识别失败');
+    });
+
+    testWidgets('tapping attachment chip opens preview with recognized text & original photos tab',
+        (tester) async {
+      String? updatedText;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => AiInComposerAttachmentStrip(
+                items: [
+                  AiComposerAttachmentItem(
+                    id: 'ocr1',
+                    title: '胃镜申请单',
+                    subtitle: '2 页 · 查看文字/原图',
+                    imagePaths: const ['/nonexistent/1.jpg', '/nonexistent/2.jpg'],
+                    onTap: () => showAiAttachmentPreviewSheet(
+                      context: ctx,
+                      title: '胃镜申请单',
+                      text: '识别出的原始正文',
+                      imagePaths: const ['/nonexistent/1.jpg', '/nonexistent/2.jpg'],
+                      onSaveText: (v) => updatedText = v,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('胃镜申请单'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('识别文字'), findsOneWidget);
+      expect(find.text('原图 (2 页)'), findsOneWidget);
+      expect(find.text('识别出的原始正文'), findsOneWidget);
+
+      // Edit OCR text and save
+      await tester.enterText(find.byType(TextField), '修改后的正文');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('保存修改'));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 4));
+      expect(updatedText, '修改后的正文');
     });
   });
 }

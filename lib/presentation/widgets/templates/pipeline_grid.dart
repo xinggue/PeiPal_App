@@ -2,6 +2,7 @@ import 'dart:math';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:peipal/presentation/widgets/common/app_sheet.dart';
 import 'package:peipal/presentation/widgets/common/app_toast.dart';
 
@@ -143,12 +144,9 @@ class _PipelineGridState extends State<PipelineGrid> {
     final maxR = widget.graph.nodes.isEmpty
         ? 0
         : widget.graph.nodes.fold(0, (m, n) => max(m, n.row)) + 1;
-    final hasStart = widget.graph.nodes.any(
-      (n) => !n.isGrouped && n.slotKeys.isEmpty,
-    );
     final node = PipelineNode(
       label: label ?? '新节点',
-      col: hasStart ? 1 : 0,
+      col: 0,
       row: maxR,
       slotKeys: initialSlotKeys ?? [],
     );
@@ -229,7 +227,7 @@ class _PipelineGridState extends State<PipelineGrid> {
     widget.graph.autoLayout();
     _notifyGraphChanged();
     WidgetsBinding.instance.addPostFrameCallback((_) => _fitToView());
-    showAppToast(context, '已按拓扑层级自动排布');
+    showAppToast(context, '已按纵向拓扑自动整理');
   }
 
   void _resetPipeline() {
@@ -244,8 +242,8 @@ class _PipelineGridState extends State<PipelineGrid> {
         PipelineNode(
           label: slot.label,
           slotKeys: [slot.key],
-          col: 1,
-          row: i,
+          col: 0,
+          row: i + 1,
         ),
       );
     }
@@ -256,6 +254,151 @@ class _PipelineGridState extends State<PipelineGrid> {
     _connectingFromNodeId = null;
     _notifyGraphChanged();
     WidgetsBinding.instance.addPostFrameCallback((_) => _fitToView());
+  }
+
+  void _showNodeLongPressMenu(PipelineNode node) {
+    if (widget.readOnly) {
+      _previewReadOnly(node.label, node.prompt, node.slotKeys);
+      return;
+    }
+    HapticFeedback.mediumImpact();
+    showAppSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 6, 18, 10),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  node.label.isEmpty ? '节点' : node.label,
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.edit_outlined),
+              title: const Text('编辑节点'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _editNode(node);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.timeline_rounded),
+              title: const Text('从此处连线'),
+              onTap: () {
+                Navigator.pop(ctx);
+                setState(() {
+                  _connectingFromNodeId = node.id;
+                  _activeNodeId = null;
+                  _activeGroupId = null;
+                });
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.checklist_rounded),
+              title: const Text('多选并成组'),
+              onTap: () {
+                Navigator.pop(ctx);
+                setState(() {
+                  _selectMode = true;
+                  _selectedIds.add(node.id);
+                  _activeNodeId = null;
+                  _activeGroupId = null;
+                });
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline, color: Colors.red),
+              title: const Text('删除节点', style: TextStyle(color: Colors.red)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _removeNodeById(node.id);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showFolderLongPressMenu(int gid) {
+    final members = widget.graph.nodes.where((n) => n.group == gid).toList();
+    if (members.isEmpty) return;
+    if (widget.readOnly) {
+      _editGroupPrompt(gid);
+      return;
+    }
+    HapticFeedback.mediumImpact();
+    showAppSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 6, 18, 10),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '分组 (${members.length} 个节点)',
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.edit_note_outlined),
+              title: const Text('编辑分组提示词'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _editGroupPrompt(gid);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.timeline_rounded),
+              title: const Text('从此处连线'),
+              onTap: () {
+                Navigator.pop(ctx);
+                setState(() {
+                  _connectingFromNodeId = members.first.id;
+                  _activeNodeId = null;
+                  _activeGroupId = null;
+                });
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.group_remove_outlined, color: Colors.purple),
+              title: const Text('取消成组', style: TextStyle(color: Colors.purple)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _ungroup(gid);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline, color: Colors.red),
+              title: const Text('删除整个分组', style: TextStyle(color: Colors.red)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _removeGroup(gid);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   void _setZoom(double targetScale) {
@@ -1027,6 +1170,8 @@ class _PipelineGridState extends State<PipelineGrid> {
                                       }
                                     },
                                     onDoubleTap: () => _editNode(node),
+                                    onLongPress: () =>
+                                        _showNodeLongPressMenu(node),
                                     onPanStart: (_) => _onStartDragNode(node),
                                     onPanUpdate: _onUpdateDrag,
                                     onPanEnd: (_) => _onEndDrag(),
@@ -1087,6 +1232,8 @@ class _PipelineGridState extends State<PipelineGrid> {
                                         });
                                       },
                                       onDoubleTap: () => _editGroupPrompt(gid),
+                                      onLongPress: () =>
+                                          _showFolderLongPressMenu(gid),
                                       onPanStart: (_) => _onStartDragGroup(gid),
                                       onPanUpdate: _onUpdateDrag,
                                       onPanEnd: (_) => _onEndDrag(),
@@ -1247,107 +1394,6 @@ class _PipelineGridState extends State<PipelineGrid> {
                 ],
               );
             },
-          ),
-        ),
-
-        // Live topological execution order footer
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: BoxDecoration(
-            color: cs.surfaceContainerLow,
-            border: Border(
-              top: BorderSide(
-                color: cs.outlineVariant.withValues(alpha: 0.45),
-              ),
-            ),
-          ),
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                Text(
-                  '拓扑序：',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    color: cs.onSurfaceVariant,
-                  ),
-                ),
-                if (topoSteps.isEmpty)
-                  Text(
-                    '默认单阶段（全部字段一次生成）',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      color: cs.onSurfaceVariant,
-                    ),
-                  )
-                else
-                  for (var i = 0; i < topoSteps.length; i++) ...[
-                    if (i > 0)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 4),
-                        child: Icon(
-                          Icons.arrow_forward_rounded,
-                          size: 13,
-                          color: cs.onSurfaceVariant,
-                        ),
-                      ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: cs.surface,
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(
-                          color: cs.outlineVariant.withValues(alpha: 0.5),
-                        ),
-                      ),
-                      child: Text(
-                        '#${topoSteps[i].stepIndex} ${topoSteps[i].title}',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w500,
-                          color: cs.onSurface,
-                        ),
-                      ),
-                    ),
-                  ],
-                if (unassigned.isNotEmpty) ...[
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    child: Icon(
-                      Icons.arrow_forward_rounded,
-                      size: 13,
-                      color: cs.onSurfaceVariant,
-                    ),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.amber.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(
-                        color: Colors.amber.shade700.withValues(alpha: 0.4),
-                      ),
-                    ),
-                    child: Text(
-                      '其余 ${unassigned.length} 字段',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w500,
-                        color: Colors.amber.shade900,
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            ),
           ),
         ),
       ],
@@ -1529,6 +1575,7 @@ class _ComfyNodeCard extends StatelessWidget {
   final bool isDragging;
   final VoidCallback onTap;
   final VoidCallback onDoubleTap;
+  final VoidCallback onLongPress;
   final GestureDragStartCallback onPanStart;
   final GestureDragUpdateCallback onPanUpdate;
   final GestureDragEndCallback onPanEnd;
@@ -1546,6 +1593,7 @@ class _ComfyNodeCard extends StatelessWidget {
     required this.isDragging,
     required this.onTap,
     required this.onDoubleTap,
+    required this.onLongPress,
     required this.onPanStart,
     required this.onPanUpdate,
     required this.onPanEnd,
@@ -1583,6 +1631,7 @@ class _ComfyNodeCard extends StatelessWidget {
               behavior: HitTestBehavior.opaque,
               onTap: onTap,
               onDoubleTap: onDoubleTap,
+              onLongPress: onLongPress,
               onPanStart: onPanStart,
               onPanUpdate: onPanUpdate,
               onPanEnd: onPanEnd,
@@ -1732,6 +1781,7 @@ class _ComfyFolderCard extends StatelessWidget {
   final bool isDragging;
   final VoidCallback onTap;
   final VoidCallback onDoubleTap;
+  final VoidCallback onLongPress;
   final GestureDragStartCallback onPanStart;
   final GestureDragUpdateCallback onPanUpdate;
   final GestureDragEndCallback onPanEnd;
@@ -1749,6 +1799,7 @@ class _ComfyFolderCard extends StatelessWidget {
     required this.isDragging,
     required this.onTap,
     required this.onDoubleTap,
+    required this.onLongPress,
     required this.onPanStart,
     required this.onPanUpdate,
     required this.onPanEnd,
@@ -1778,6 +1829,7 @@ class _ComfyFolderCard extends StatelessWidget {
               behavior: HitTestBehavior.opaque,
               onTap: onTap,
               onDoubleTap: onDoubleTap,
+              onLongPress: onLongPress,
               onPanStart: onPanStart,
               onPanUpdate: onPanUpdate,
               onPanEnd: onPanEnd,

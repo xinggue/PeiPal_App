@@ -269,8 +269,8 @@ class PipelineGraph {
     return steps;
   }
 
-  /// Auto-arranges all nodes/groups left-to-right by longest DAG path depth so
-  /// wires flow smoothly without overlapping cards.
+  /// Auto-arranges all nodes/groups top-to-bottom by longest DAG path depth so
+  /// workflows fit naturally on portrait mobile screens without overlapping cards.
   void autoLayout() {
     if (nodes.isEmpty) return;
 
@@ -342,26 +342,46 @@ class PipelineGraph {
       depth.putIfAbsent(k, () => hasStartNode ? 1 : 0);
     }
 
-    final byCol = <int, List<_TopoUnit>>{};
+    final byLayer = <int, List<_TopoUnit>>{};
     for (final entry in units.entries) {
-      final c = depth[entry.key] ?? 0;
-      byCol.putIfAbsent(c, () => []).add(entry.value);
+      final layer = depth[entry.key] ?? 0;
+      byLayer.putIfAbsent(layer, () => []).add(entry.value);
     }
 
-    final sortedCols = byCol.keys.toList()..sort();
-    for (final c in sortedCols) {
-      final list = byCol[c]!;
+    // Stack layers vertically (row increases with depth). Within each layer,
+    // keep nodes vertical-friendly (at most 2 columns wide on mobile screens).
+    const maxColsPerLayer = 2;
+    final sortedLayers = byLayer.keys.toList()..sort();
+    var nextRow = 0;
+    for (final layer in sortedLayers) {
+      final list = byLayer[layer]!;
       list.sort((a, b) {
         final r = a.row.compareTo(b.row);
         return r != 0 ? r : a.col.compareTo(b.col);
       });
-      var nextRow = 0;
-      for (final u in list) {
+
+      if (list.length == 1) {
+        final u = list.first;
         for (final n in u.nodes) {
-          n.col = c;
+          n.col = 0;
           n.row = nextRow;
         }
         nextRow += u.groupId != null ? 2 : 1;
+      } else {
+        for (var i = 0; i < list.length; i += maxColsPerLayer) {
+          final sliceEnd = min(i + maxColsPerLayer, list.length);
+          var rowHasGroup = false;
+          for (var j = i; j < sliceEnd; j++) {
+            final u = list[j];
+            final col = j - i;
+            if (u.groupId != null) rowHasGroup = true;
+            for (final n in u.nodes) {
+              n.col = col;
+              n.row = nextRow;
+            }
+          }
+          nextRow += rowHasGroup ? 2 : 1;
+        }
       }
     }
   }

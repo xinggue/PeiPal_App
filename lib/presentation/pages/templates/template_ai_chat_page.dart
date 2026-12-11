@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
@@ -10,6 +12,7 @@ import '../../../domain/models/template.dart';
 import '../../../providers/providers.dart';
 import '../../widgets/chat/document_collate_sheet.dart';
 import '../../widgets/common/history_record_picker_sheet.dart';
+import 'ai_attachment_strip.dart';
 import 'template_ai_session_controller.dart';
 
 /// Doubao/DeepSeek-style conversational AI assistant sheet bound to a persistent
@@ -305,43 +308,11 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
       builder: (ctx) => DocumentCollateSheet(
         initialImagePaths: paths,
         onConfirm: (documents) {
-          if (!mounted || documents.isEmpty) return;
-          _ocrCollatedDocuments(documents);
+          if (documents.isEmpty) return;
+          widget.controller.runCollatedOcr(documents);
         },
       ),
     );
-  }
-
-  Future<void> _ocrCollatedDocuments(List<CollateDocument> documents) async {
-    final totalPages =
-        documents.fold<int>(0, (sum, doc) => sum + doc.imagePaths.length);
-    showAppToast(context, '正在识别 ${documents.length} 份材料（共 $totalPages 页）…');
-
-    var addedCount = 0;
-    for (final doc in documents) {
-      if (doc.imagePaths.isEmpty) continue;
-      try {
-        final clean = await _extractCleanOcr(doc.imagePaths);
-        if (!mounted || clean.isEmpty) continue;
-        final title = doc.title.trim().isNotEmpty ? doc.title.trim() : '识别文书';
-        widget.controller.addAttachment(
-          TextSampleAttachment(
-            id: 'ocr_${doc.id}_${DateTime.now().microsecondsSinceEpoch}',
-            title: title,
-            text: clean,
-          ),
-        );
-        addedCount++;
-      } catch (e) {
-        if (mounted) {
-          showAppToast(context, '「${doc.title}」识别失败: $e');
-        }
-      }
-    }
-
-    if (mounted && addedCount > 0) {
-      showAppToast(context, '已添加 $addedCount 份 OCR 文本参考');
-    }
   }
 
   Future<void> _captureCameraOcrAndAttach() async {
@@ -391,23 +362,140 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
     }
   }
 
-  Future<String> _extractCleanOcr(List<String> paths) async {
-    var clean = await ref.read(apiServiceProvider).extractTextFromImages(paths);
-    const headers = [
-      '结果来自 PaddleOCR-VL\n\n',
-      '结果来自 智谱 GLM-OCR\n\n',
-      '结果来自 面壁智能文档解析\n\n',
-      '结果来自 MinerU\n\n',
-      '结果来自 Apple Vision\n\n',
-      '结果来自 PaddleOCR 本地\n\n',
-    ];
-    for (final h in headers) {
-      if (clean.startsWith(h)) {
-        clean = clean.substring(h.length);
-        break;
-      }
+  String _formatTemplateAttachmentPreview(TemplateAiAttachment att) {
+    switch (att) {
+      case TextSampleAttachment():
+        return att.text;
+      case TemplateRefAttachment():
+        final buf = StringBuffer();
+        if (att.content.globalGuidance.trim().isNotEmpty) {
+          buf
+            ..writeln('【全文撰写要求】')
+            ..writeln(att.content.globalGuidance.trim())
+            ..writeln();
+        }
+        for (final s in att.structure.sortedSlots) {
+          final sc = att.content.slots[s.key];
+          if (sc == null || sc.isEmpty) continue;
+          buf.writeln('【${s.label}】');
+          if (sc.guidance.trim().isNotEmpty) {
+            buf.writeln('要求：${sc.guidance.trim()}');
+          }
+          for (var i = 0; i < sc.examples.length; i++) {
+            final ex = sc.examples[i].trim();
+            if (ex.isNotEmpty) {
+              buf.writeln('范例 ${i + 1}：$ex');
+            }
+          }
+          buf.writeln();
+        }
+        return buf.toString().trim();
+      case StarredRecordAttachment():
+      case ReviewFeedbackAttachment():
+        final record = att is StarredRecordAttachment
+            ? att.record
+            : (att as ReviewFeedbackAttachment).record;
+        final raw = record.recordJson;
+        if (raw == null || raw.trim().isEmpty) return '（无文书内容）';
+        try {
+          final map = jsonDecode(raw) as Map<String, dynamic>;
+          final labelMap = <String, String>{};
+          for (final s in record.recordMeta?.slotSnapshots ?? const []) {
+            final k = s['key']?.toString();
+            final l = s['label']?.toString();
+            if (k != null && k.isNotEmpty) {
+              labelMap[k] = (l != null && l.isNotEmpty) ? l : k;
+            }
+          }
+          final buf = StringBuffer();
+          for (final e in map.entries) {
+            final v = e.value?.toString().trim() ?? '';
+            if (v.isEmpty) continue;
+            buf
+              ..writeln('【${labelMap[e.key] ?? e.key}】')
+              ..writeln(v)
+              ..writeln();
+          }
+          return buf.toString().trim();
+        } catch (_) {
+          return raw;
+        }
     }
-    return clean.trim();
+  }
+
+  List<AiComposerAttachmentItem> _buildComposerAttachmentItems(
+    TemplateAiSessionController ctrl,
+  ) {
+    final items = <AiComposerAttachmentItem>[];
+
+    for (final job in ctrl.pendingOcrs) {
+      items.add(
+        AiComposerAttachmentItem(
+          id: job.id,
+          title: job.title,
+          subtitle: job.statusLabel,
+          imagePaths: job.imagePaths,
+          isPending: job.isRunning,
+          isFailed: job.isFailed,
+          onTap: () => showAiAttachmentPreviewSheet(
+            context: context,
+            title: job.title,
+            text: '',
+            imagePaths: job.imagePaths,
+            isPending: job.isRunning,
+            pendingStatusText: job.statusLabel,
+            errorText: job.error,
+            onRemove: () => ctrl.dismissPendingOcr(job.id),
+          ),
+          onRemove: () => ctrl.dismissPendingOcr(job.id),
+        ),
+      );
+    }
+
+    for (final att in ctrl.attachments) {
+      final isTextSample = att is TextSampleAttachment;
+      final imagePaths =
+          isTextSample ? att.imagePaths : const <String>[];
+      final icon = switch (att) {
+        TextSampleAttachment() => Icons.article_outlined,
+        TemplateRefAttachment() => Icons.file_copy_outlined,
+        StarredRecordAttachment() => Icons.description_outlined,
+        ReviewFeedbackAttachment() => Icons.rate_review_outlined,
+      };
+      final subtitle = switch (att) {
+        TextSampleAttachment() => imagePaths.isNotEmpty
+            ? '${imagePaths.length} 页 · 查看文字/原图'
+            : '${att.text.trim().length} 字 · 点此查看',
+        TemplateRefAttachment() => '${att.structure.name} · 模板参考',
+        StarredRecordAttachment() => '历史文书 · 点此查看',
+        ReviewFeedbackAttachment() => '改稿记录 · 点此查看',
+      };
+
+      items.add(
+        AiComposerAttachmentItem(
+          id: att.id,
+          title: att.chipLabel,
+          subtitle: subtitle,
+          imagePaths: imagePaths,
+          fallbackIcon: icon,
+          onTap: () => showAiAttachmentPreviewSheet(
+            context: context,
+            title: att.chipLabel,
+            text: _formatTemplateAttachmentPreview(att),
+            imagePaths: imagePaths,
+            onSaveText: isTextSample && !ctrl.isSending
+                ? (updated) => ctrl.updateTextAttachment(att.id, updated)
+                : null,
+            onRemove:
+                ctrl.isSending ? null : () => ctrl.removeAttachment(att.id),
+          ),
+          onRemove:
+              ctrl.isSending ? null : () => ctrl.removeAttachment(att.id),
+        ),
+      );
+    }
+
+    return items;
   }
 
   Future<void> _addTextOrOcrAttachment() async {
@@ -665,7 +753,7 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
                       ),
               ),
 
-              // In-app reference bar (@ 历史文书 / 其他模板) + active chips
+              // In-app reference quick-pick bar (@ 历史文书 / 其他模板 + optional focus slot)
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 4, 14, 4),
                 child: SingleChildScrollView(
@@ -704,33 +792,15 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
                               : () => ctrl.setFocusSlotKey(null),
                         ),
                       ],
-                      for (final att in ctrl.attachments) ...[
-                        const SizedBox(width: 6),
-                        InputChip(
-                          visualDensity: VisualDensity.compact,
-                          materialTapTargetSize:
-                              MaterialTapTargetSize.shrinkWrap,
-                          label: Text(
-                            att.chipLabel,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                          onDeleted: ctrl.isSending
-                              ? null
-                              : () => ctrl.removeAttachment(att.id),
-                        ),
-                      ],
                     ],
                   ),
                 ),
               ),
 
-              // Modern Doubao/DeepSeek-style rounded composer box
+              // Modern Doubao/DeepSeek-style rounded composer box (attachments & live OCR INSIDE!)
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 2, 12, 10),
                 child: Container(
-                  padding: const EdgeInsets.fromLTRB(6, 4, 6, 4),
                   decoration: BoxDecoration(
                     color: cs.surfaceContainerLow,
                     borderRadius: BorderRadius.circular(18),
@@ -738,71 +808,91 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
                       color: cs.outlineVariant.withValues(alpha: 0.6),
                     ),
                   ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      IconButton(
-                        tooltip: '添加文本或拍照识别',
-                        icon: Icon(
-                          Icons.add_circle_outline_rounded,
-                          size: 22,
-                          color: cs.onSurfaceVariant,
-                        ),
-                        visualDensity: VisualDensity.compact,
-                        onPressed:
-                            ctrl.isSending ? null : _showExternalInputMenu,
+                      AiInComposerAttachmentStrip(
+                        items: _buildComposerAttachmentItems(ctrl),
                       ),
-                      Expanded(
-                        child: TextField(
-                          controller: ctrl.inputCtrl,
-                          enabled: !ctrl.isSending,
-                          maxLines: 4,
-                          minLines: 1,
-                          style: const TextStyle(fontSize: 14, height: 1.4),
-                          onChanged: (val) {
-                            final sel = ctrl.inputCtrl.selection;
-                            if (sel.start > 0 &&
-                                val.isNotEmpty &&
-                                val[sel.start - 1] == '@') {
-                              _showMentionPicker();
-                            }
-                          },
-                          decoration: InputDecoration(
-                            hintText: '输入要求，或输入 @ 引用历史文书/模板',
-                            hintStyle: TextStyle(
-                              fontSize: 13.5,
-                              color: cs.onSurfaceVariant.withValues(alpha: 0.55),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(6, 4, 6, 4),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            IconButton(
+                              tooltip: '添加文本或拍照识别',
+                              icon: Icon(
+                                Icons.add_circle_outline_rounded,
+                                size: 22,
+                                color: cs.onSurfaceVariant,
+                              ),
+                              visualDensity: VisualDensity.compact,
+                              onPressed: ctrl.isSending
+                                  ? null
+                                  : _showExternalInputMenu,
                             ),
-                            border: InputBorder.none,
-                            isDense: true,
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 4,
-                              vertical: 9,
+                            Expanded(
+                              child: TextField(
+                                controller: ctrl.inputCtrl,
+                                enabled: !ctrl.isSending,
+                                maxLines: 4,
+                                minLines: 1,
+                                style:
+                                    const TextStyle(fontSize: 14, height: 1.4),
+                                onChanged: (val) {
+                                  final sel = ctrl.inputCtrl.selection;
+                                  if (sel.start > 0 &&
+                                      val.isNotEmpty &&
+                                      val[sel.start - 1] == '@') {
+                                    _showMentionPicker();
+                                  }
+                                },
+                                decoration: InputDecoration(
+                                  hintText: '输入要求，或输入 @ 引用历史文书/模板',
+                                  hintStyle: TextStyle(
+                                    fontSize: 13.5,
+                                    color: cs.onSurfaceVariant
+                                        .withValues(alpha: 0.55),
+                                  ),
+                                  border: InputBorder.none,
+                                  isDense: true,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                    vertical: 9,
+                                  ),
+                                ),
+                              ),
                             ),
-                          ),
+                            const SizedBox(width: 4),
+                            if (ctrl.isSending)
+                              IconButton.filled(
+                                tooltip: '停止生成',
+                                style: IconButton.styleFrom(
+                                  backgroundColor: Colors.red.shade600,
+                                  foregroundColor: Colors.white,
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                onPressed: ctrl.cancelCurrent,
+                                icon: const Icon(Icons.stop_rounded, size: 18),
+                              )
+                            else
+                              IconButton.filled(
+                                tooltip: '发送',
+                                style: IconButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                onPressed: ctrl.hasRunningOcr
+                                    ? null
+                                    : () => ctrl.send(),
+                                icon: const Icon(
+                                  Icons.arrow_upward_rounded,
+                                  size: 18,
+                                ),
+                              ),
+                          ],
                         ),
                       ),
-                      const SizedBox(width: 4),
-                      if (ctrl.isSending)
-                        IconButton.filled(
-                          tooltip: '停止生成',
-                          style: IconButton.styleFrom(
-                            backgroundColor: Colors.red.shade600,
-                            foregroundColor: Colors.white,
-                            visualDensity: VisualDensity.compact,
-                          ),
-                          onPressed: ctrl.cancelCurrent,
-                          icon: const Icon(Icons.stop_rounded, size: 18),
-                        )
-                      else
-                        IconButton.filled(
-                          tooltip: '发送',
-                          style: IconButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                          ),
-                          onPressed: () => ctrl.send(),
-                          icon: const Icon(Icons.arrow_upward_rounded, size: 18),
-                        ),
                     ],
                   ),
                 ),

@@ -124,16 +124,27 @@ sealed class TemplateAiAttachment {
   const TemplateAiAttachment({required this.id, required this.chipLabel});
 }
 
-/// Pasted sample text, clinical guideline, or OCR result.
+/// Pasted sample text, clinical guideline, or OCR result (optionally retaining
+/// original photo paths so users can inspect source images before sending).
 class TextSampleAttachment extends TemplateAiAttachment {
   final String title;
   final String text;
+  final List<String> imagePaths;
 
   const TextSampleAttachment({
     required super.id,
     required this.title,
     required this.text,
+    this.imagePaths = const [],
   }) : super(chipLabel: title);
+
+  TextSampleAttachment copyWith({String? title, String? text}) =>
+      TextSampleAttachment(
+        id: id,
+        title: title ?? this.title,
+        text: text ?? this.text,
+        imagePaths: imagePaths,
+      );
 }
 
 /// Reference to another local or Hub content template (same or cross-structure).

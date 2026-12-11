@@ -516,6 +516,7 @@ class ApiService {
     required String headerTitle,
     required Future<String> Function(String imagePath, int pageIndex)
         pageWorker,
+    void Function(int currentPage, int totalPages)? onPageProgress,
   }) async {
     final total = imagePaths.length;
     final results = List<String?>.filled(total, null);
@@ -523,6 +524,7 @@ class ApiService {
 
     for (int i = 0; i < total; i++) {
       final path = imagePaths[i];
+      onPageProgress?.call(i + 1, total);
 
       // 节流发车：每次请求前保证距离上一次至少 2000ms
       await _paceOcrDispatch();
@@ -621,9 +623,34 @@ class ApiService {
     return buffer.toString().trim();
   }
 
-  Future<String> extractTextFromImages(List<String> imagePaths) async {
+  /// Removes the provider attribution header prefix emitted by [extractTextFromImages].
+  static String stripOcrProviderHeader(String raw) {
+    const headers = [
+      '结果来自 DeepSeek OCR\n\n',
+      '结果来自 PaddleOCR-VL\n\n',
+      '结果来自 智谱 GLM-OCR\n\n',
+      '结果来自 面壁智能文档解析\n\n',
+      '结果来自 MinerU\n\n',
+      '结果来自 Apple Vision\n\n',
+      '结果来自 PaddleOCR 本地\n\n',
+    ];
+    for (final h in headers) {
+      if (raw.startsWith(h)) {
+        return raw.substring(h.length).trim();
+      }
+    }
+    return raw.trim();
+  }
+
+  Future<String> extractTextFromImages(
+    List<String> imagePaths, {
+    void Function(int currentPage, int totalPages)? onPageProgress,
+  }) async {
     if (_aiDirectDisabled && _ocrConfig.provider == OcrProvider.openai) {
       throw UnsupportedError('当前地区版本已停用通用视觉大模型接口');
+    }
+    if (imagePaths.isNotEmpty) {
+      onPageProgress?.call(1, imagePaths.length);
     }
     // 后台异步优化：将过大的原图等比压缩至 2048px 高清范围，防超时与 413 超限
     final optimizedPaths = await OcrImageOptimizer.prepareForOcr(imagePaths);
@@ -634,6 +661,7 @@ class ApiService {
         return await _processMultiPagesWithPacing(
           imagePaths: optimizedPaths,
           headerTitle: 'DeepSeek OCR',
+          onPageProgress: onPageProgress,
           pageWorker: (path, _) => DeepSeekToolsService(dio: _rawDio).recognize(
             baseUrl: config.baseUrl,
             apiKey: config.apiKey,
@@ -642,16 +670,28 @@ class ApiService {
         );
       }
       if (_ocrConfig.provider == OcrProvider.paddleOcr) {
-        return await _extractPaddleOcr(optimizedPaths);
+        return await _extractPaddleOcr(
+          optimizedPaths,
+          onPageProgress: onPageProgress,
+        );
       }
       if (_ocrConfig.provider == OcrProvider.zhipu) {
-        return await _extractZhipuLayout(optimizedPaths);
+        return await _extractZhipuLayout(
+          optimizedPaths,
+          onPageProgress: onPageProgress,
+        );
       }
       if (_ocrConfig.provider == OcrProvider.modelbest) {
-        return await _extractModelbestParse(optimizedPaths);
+        return await _extractModelbestParse(
+          optimizedPaths,
+          onPageProgress: onPageProgress,
+        );
       }
       if (_ocrConfig.provider == OcrProvider.mineru) {
-        return await _extractMineru(optimizedPaths);
+        return await _extractMineru(
+          optimizedPaths,
+          onPageProgress: onPageProgress,
+        );
       }
       if (_ocrConfig.provider == OcrProvider.appleVision) {
         return await _extractAppleVision(optimizedPaths);
@@ -667,7 +707,10 @@ class ApiService {
   }
 
   /// 智谱 GLM-OCR 文档解析接口 (/paas/v4/layout_parsing)
-  Future<String> _extractZhipuLayout(List<String> imagePaths) async {
+  Future<String> _extractZhipuLayout(
+    List<String> imagePaths, {
+    void Function(int currentPage, int totalPages)? onPageProgress,
+  }) async {
     var base = _ocrConfig.baseUrl.trim();
     while (base.endsWith('/')) {
       base = base.substring(0, base.length - 1);
@@ -682,6 +725,7 @@ class ApiService {
     return _processMultiPagesWithPacing(
       imagePaths: imagePaths,
       headerTitle: '智谱 GLM-OCR',
+      onPageProgress: onPageProgress,
       pageWorker: (path, pageIndex) async {
         final bytes = await File(path).readAsBytes();
         final base64Str = base64Encode(bytes);
@@ -731,7 +775,10 @@ class ApiService {
   }
 
   /// 面壁智能 ModelBest 文档解析接口 (/v1/document-parse)
-  Future<String> _extractModelbestParse(List<String> imagePaths) async {
+  Future<String> _extractModelbestParse(
+    List<String> imagePaths, {
+    void Function(int currentPage, int totalPages)? onPageProgress,
+  }) async {
     var base = _ocrConfig.baseUrl.trim();
     while (base.endsWith('/')) {
       base = base.substring(0, base.length - 1);
@@ -749,6 +796,7 @@ class ApiService {
     return _processMultiPagesWithPacing(
       imagePaths: imagePaths,
       headerTitle: '面壁智能文档解析',
+      onPageProgress: onPageProgress,
       pageWorker: (path, pageIndex) async {
         final bytes = await File(path).readAsBytes();
         final base64Str = base64Encode(bytes);
@@ -825,12 +873,16 @@ class ApiService {
     }
   }
 
-  Future<String> _extractPaddleOcr(List<String> imagePaths) async {
+  Future<String> _extractPaddleOcr(
+    List<String> imagePaths, {
+    void Function(int currentPage, int totalPages)? onPageProgress,
+  }) async {
     final jobUrl = _ocrConfig.baseUrl;
 
     return _processMultiPagesWithPacing(
       imagePaths: imagePaths,
       headerTitle: 'PaddleOCR-VL',
+      onPageProgress: onPageProgress,
       pageWorker: (path, pageIndex) async {
         final formData = FormData.fromMap({
           'file': await MultipartFile.fromFile(path, filename: 'page.jpg'),
@@ -901,13 +953,17 @@ class ApiService {
     );
   }
 
-  Future<String> _extractMineru(List<String> imagePaths) async {
+  Future<String> _extractMineru(
+    List<String> imagePaths, {
+    void Function(int currentPage, int totalPages)? onPageProgress,
+  }) async {
     final dio = _ocrDio();
     final base = OcrProviderService.mineruAgentBaseUrl(_ocrConfig.baseUrl);
 
     return _processMultiPagesWithPacing(
       imagePaths: imagePaths,
       headerTitle: 'MinerU',
+      onPageProgress: onPageProgress,
       pageWorker: (path, pageIndex) async {
         final fileName = path.split('/').last;
 
