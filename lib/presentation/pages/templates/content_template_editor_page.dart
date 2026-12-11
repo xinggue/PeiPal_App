@@ -1143,281 +1143,133 @@ class _ContentTemplateEditorPageState
               const SizedBox(height: 10),
             ],
 
-            // 2. Document Info Strip (with clear labels)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-              decoration: BoxDecoration(
-                color: cs.surfaceContainerLow,
+            // 2. Unified Aligned Info & Actions Card
+            //    Order: 所属文书 → 已生成文书 → 试生成 → AI 修改记录
+            Material(
+              color: cs.surfaceContainerLow,
+              clipBehavior: Clip.antiAlias,
+              shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(
+                side: BorderSide(
                   color: cs.outlineVariant.withValues(alpha: 0.45),
                 ),
               ),
-              child: Wrap(
-                spacing: 10,
-                runSpacing: 7,
-                crossAxisAlignment: WrapCrossAlignment.center,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '所属文书',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: cs.onSurfaceVariant,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      InkWell(
-                        onTap: widget.isReadOnly
-                            ? null
-                            : () => context.push('/templates/${st.id}/edit'),
-                        borderRadius: BorderRadius.circular(6),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3.5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: cs.primaryContainer.withValues(alpha: 0.5),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.schema_outlined,
-                                size: 13.5,
-                                color: cs.primary,
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                st.name,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: cs.primary,
-                                ),
-                              ),
-                              if (!widget.isReadOnly) ...[
-                                const SizedBox(width: 2),
-                                Icon(
-                                  Icons.chevron_right_rounded,
-                                  size: 14,
-                                  color: cs.primary.withValues(alpha: 0.7),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
+                  _buildAlignedActionRow(
+                    cs,
+                    icon: Icons.schema_outlined,
+                    iconColor: cs.primary,
+                    label: '所属文书',
+                    trailingText: st.name,
+                    trailingColor: cs.primary,
+                    trailingBold: true,
+                    showChevron: !widget.isReadOnly,
+                    onTap: widget.isReadOnly
+                        ? null
+                        : () => context.push('/templates/${st.id}/edit'),
                   ),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '字段进度',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: cs.onSurfaceVariant,
-                        ),
-                      ),
-                      const SizedBox(width: 5),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 2.5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: _filledFieldCount == st.slots.length &&
-                                  st.slots.isNotEmpty
-                              ? Colors.green.withValues(alpha: 0.12)
-                              : cs.surfaceContainerHighest
-                                  .withValues(alpha: 0.6),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Text(
-                          '已填 $_filledFieldCount / ${st.slots.length}',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w500,
-                            color: _filledFieldCount == st.slots.length &&
-                                    st.slots.isNotEmpty
-                                ? Colors.green.shade700
-                                : cs.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (_isEditing && !widget.isReadOnly)
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          '使用记录',
-                          style: TextStyle(
-                            fontSize: 12,
+                  if (_isEditing && !widget.isReadOnly) ...[
+                    Divider(
+                      height: 1,
+                      indent: 42,
+                      color: cs.outlineVariant.withValues(alpha: 0.35),
+                    ),
+                    _buildAlignedActionRow(
+                      cs,
+                      icon: Icons.description_outlined,
+                      iconColor: cs.onSurfaceVariant,
+                      label: '已生成文书',
+                      trailingText: '${linkedRecords.length} 份',
+                      trailingColor: cs.onSurfaceVariant,
+                      showChevron: true,
+                      onTap: _openLinkedRecordsSheet,
+                    ),
+                  ],
+                  if (!widget.isReadOnly && !isAiRestricted) ...[
+                    Divider(
+                      height: 1,
+                      indent: 42,
+                      color: cs.outlineVariant.withValues(alpha: 0.35),
+                    ),
+                    _buildAlignedActionRow(
+                      cs,
+                      icon: Icons.play_circle_outline_rounded,
+                      iconColor: cs.primary,
+                      label: '试生成',
+                      labelColor: cs.primary,
+                      trailingText: '选历史会话预览',
+                      trailingColor: cs.onSurfaceVariant,
+                      showChevron: true,
+                      onTap: _openDryRunSheet,
+                    ),
+                  ],
+                  if (!widget.isReadOnly && _aiUndoStack.isNotEmpty) ...[
+                    Divider(
+                      height: 1,
+                      indent: 42,
+                      color: cs.outlineVariant.withValues(alpha: 0.35),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 7, 8, 7),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.history_rounded,
+                            size: 18,
                             color: cs.onSurfaceVariant,
                           ),
-                        ),
-                        const SizedBox(width: 5),
-                        InkWell(
-                          borderRadius: BorderRadius.circular(10),
-                          onTap: _openLinkedRecordsSheet,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 2.5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: cs.surface,
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(
-                                color: cs.outlineVariant.withValues(alpha: 0.6),
-                              ),
-                            ),
-                            child: Text(
-                              '已生成 ${linkedRecords.length} 份 ›',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w500,
-                                color: cs.primary,
-                              ),
+                          const SizedBox(width: 10),
+                          Text(
+                            'AI 修改记录 (${_aiUndoStack.length} 轮)',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                              color: cs.onSurface,
                             ),
                           ),
-                        ),
-                      ],
+                          const Spacer(),
+                          if (_totalDiffCount == 0)
+                            TextButton(
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 8),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              onPressed: _reopenLastAiDiff,
+                              child: const Text(
+                                '重看末次对比',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 8),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              foregroundColor: Colors.red.shade700,
+                            ),
+                            onPressed: _undoLastAiTurn,
+                            child: const Text(
+                              '撤回上次修改',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
+                  ],
                 ],
               ),
             ),
             const SizedBox(height: 10),
 
-            // 3. Standalone Dry-Run Row
-            if (!widget.isReadOnly && !isAiRestricted) ...[
-              Material(
-                color: cs.surface,
-                borderRadius: BorderRadius.circular(12),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: _openDryRunSheet,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: cs.primary.withValues(alpha: 0.35),
-                      ),
-                      color: cs.primaryContainer.withValues(alpha: 0.18),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.play_circle_outline_rounded,
-                          size: 18,
-                          color: cs.primary,
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          '试生成',
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w600,
-                            color: cs.primary,
-                          ),
-                        ),
-                        const Spacer(),
-                        Text(
-                          '选历史会话预览生成效果',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: cs.onSurfaceVariant,
-                          ),
-                        ),
-                        const SizedBox(width: 2),
-                        Icon(
-                          Icons.chevron_right_rounded,
-                          size: 18,
-                          color: cs.onSurfaceVariant,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 10),
-            ],
-
-            // 4. Multi-round AI Undo & Re-compare Bar
-            if (!widget.isReadOnly && _aiUndoStack.isNotEmpty)
-              Container(
-                margin: const EdgeInsets.only(bottom: 10),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
-                decoration: BoxDecoration(
-                  color: cs.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: cs.outlineVariant.withValues(alpha: 0.45),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.history_rounded,
-                      size: 15,
-                      color: cs.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      'AI 修改记录 (${_aiUndoStack.length} 轮)',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: cs.onSurfaceVariant,
-                      ),
-                    ),
-                    const Spacer(),
-                    if (_totalDiffCount == 0)
-                      TextButton(
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        onPressed: _reopenLastAiDiff,
-                        child: const Text(
-                          '重看末次对比',
-                          style: TextStyle(fontSize: 12),
-                        ),
-                      ),
-                    TextButton(
-                      style: TextButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        minimumSize: Size.zero,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        foregroundColor: Colors.red.shade700,
-                      ),
-                      onPressed: _undoLastAiTurn,
-                      child: const Text(
-                        '撤回上次修改',
-                        style: TextStyle(fontSize: 12),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-
-            // 5. Batch Accept / Revert Banner
+            // 3. Batch Accept / Revert Banner
             if (_totalDiffCount > 0)
               DiffSummaryBanner(
                 addedCount: _addedDiffCount,
@@ -1717,6 +1569,62 @@ class _ContentTemplateEditorPageState
     );
   }
 
+  Widget _buildAlignedActionRow(
+    ColorScheme cs, {
+    required IconData icon,
+    required Color iconColor,
+    required String label,
+    Color? labelColor,
+    required String trailingText,
+    required Color trailingColor,
+    bool trailingBold = false,
+    bool showChevron = false,
+    VoidCallback? onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+        child: Row(
+          children: [
+            Icon(icon, size: 18, color: iconColor),
+            const SizedBox(width: 10),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+                color: labelColor ?? cs.onSurface,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                trailingText,
+                textAlign: TextAlign.right,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: trailingBold ? FontWeight.w600 : FontWeight.normal,
+                  color: trailingColor,
+                ),
+              ),
+            ),
+            if (showChevron) ...[
+              const SizedBox(width: 4),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: cs.onSurfaceVariant.withValues(alpha: 0.7),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildBottomAiBar(ColorScheme cs) {
     final turnCount = _aiSession.userTurnCount;
     final sending = _aiSession.isSending;
@@ -1724,7 +1632,7 @@ class _ContentTemplateEditorPageState
         ? _liveAiStatusText()
         : (turnCount > 0
             ? '继续与 AI 对话调整模板（已对话 $turnCount 轮）'
-            : 'AI 模板助手：输入要求或 @ 引用收藏文书 / 其他模板');
+            : 'AI 模板助手：输入要求或 @ 引用历史文书 / 其他模板');
 
     return SafeArea(
       top: false,

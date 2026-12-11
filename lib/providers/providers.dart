@@ -539,6 +539,11 @@ final starredRecordsProvider = FutureProvider<List<Message>>((ref) async {
   return ref.read(messageRepositoryProvider).getStarredRecords();
 });
 
+/// 全部历史已生成文书（收藏优先置顶，用于参考引用）。
+final allGeneratedRecordsProvider = FutureProvider<List<Message>>((ref) async {
+  return ref.read(messageRepositoryProvider).getAllGeneratedRecords();
+});
+
 /// 反查由指定内容模板生成的历史文书列表。
 final recordsByContentTemplateProvider =
     FutureProvider.family<List<Message>, String>((ref, contentTemplateId) async {

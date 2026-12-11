@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
 
 import '../../../data/services/task/task_center.dart';
 import '../../../domain/models/catalog_mention.dart';
@@ -17,6 +16,7 @@ import '../../../providers/storefront_compliance_provider.dart';
 import '../../../providers/tutorial_provider.dart';
 import '../../pages/settings/quick_generation_settings_page.dart';
 import '../common/app_toast.dart';
+import '../common/history_record_picker_sheet.dart';
 import 'quick_generation_bar.dart';
 
 /// 一体化病历生成向导返回结果
@@ -331,13 +331,13 @@ class _RecordGenerationWizardSheetState
       buf.writeln(typedExtra);
       buf.writeln();
     }
-    buf.writeln('【参考收藏文书（仅参考句式习惯、行文风格与详略结构，具体事实严格以当前会话素材为准）】：');
+    buf.writeln('【参考历史文书（仅参考句式习惯、行文风格与详略结构，具体事实严格以当前会话素材为准）】：');
     for (var i = 0; i < _referencedStarredRecords.length; i++) {
       final m = _referencedStarredRecords[i];
       final meta = m.recordMeta;
       final title = (meta?.starNote?.trim().isNotEmpty == true)
           ? meta!.starNote!.trim()
-          : (meta?.templateName ?? '收藏文书 ${i + 1}');
+          : (meta?.templateName ?? '参考文书 ${i + 1}');
       buf.writeln('--- 参考文书 ${i + 1}：$title ---');
       final labels = <String, String>{
         for (final s in meta?.slotSnapshots ?? const [])
@@ -362,92 +362,20 @@ class _RecordGenerationWizardSheetState
     return buf.toString().trim();
   }
 
-  Future<void> _pickStarredRecords(List<Message> starred) async {
+  Future<void> _pickStarredRecords(List<Message> records) async {
+    final patients = await ref.read(patientRepositoryProvider).getAll();
+    if (!mounted) return;
+    final patientNameById = {for (final p in patients) p.id: p.name};
     final selectedIds = {for (final m in _referencedStarredRecords) m.id};
-    final df = DateFormat('MM-dd HH:mm');
-    final picked = await showModalBottomSheet<Set<String>>(
+    final picked = await showHistoryRecordPickerSheet(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheetState) => ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(ctx).height * 0.68,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(18, 14, 12, 8),
-                child: Row(
-                  children: [
-                    const Text(
-                      '引用收藏文书',
-                      style: TextStyle(
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const Spacer(),
-                    FilledButton.tonal(
-                      style: FilledButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                      ),
-                      onPressed: () => Navigator.pop(ctx, selectedIds),
-                      child: Text('确定 (${selectedIds.length})'),
-                    ),
-                  ],
-                ),
-              ),
-              const Divider(height: 1),
-              Flexible(
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  itemCount: starred.length,
-                  itemBuilder: (_, i) {
-                    final m = starred[i];
-                    final meta = m.recordMeta;
-                    final title = (meta?.starNote?.trim().isNotEmpty == true)
-                        ? meta!.starNote!.trim()
-                        : (meta?.templateName ?? '收藏文书');
-                    return CheckboxListTile(
-                      dense: true,
-                      value: selectedIds.contains(m.id),
-                      title: Text(
-                        title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 13.5),
-                      ),
-                      subtitle: Text(
-                        [
-                          if (meta?.templateName != null &&
-                              meta!.templateName != title)
-                            meta.templateName!,
-                          df.format(m.createdAt.toLocal()),
-                        ].join(' · '),
-                        style: const TextStyle(fontSize: 11.5),
-                      ),
-                      onChanged: (v) {
-                        setSheetState(() {
-                          if (v == true) {
-                            selectedIds.add(m.id);
-                          } else {
-                            selectedIds.remove(m.id);
-                          }
-                        });
-                      },
-                    );
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
+      records: records,
+      initialSelectedIds: selectedIds,
+      patientNameById: patientNameById,
+      title: '引用历史文书',
     );
     if (picked == null || !mounted) return;
-    final byId = {for (final m in starred) m.id: m};
+    final byId = {for (final m in records) m.id: m};
     setState(() {
       _referencedStarredRecords
         ..clear()
@@ -1338,12 +1266,12 @@ class _RecordGenerationWizardSheetState
 
         const SizedBox(height: 12),
 
-        // 引用收藏文书（若存在）
+        // 引用历史文书（收藏优先，若存在）
         Builder(
           builder: (context) {
-            final starred =
-                ref.watch(starredRecordsProvider).valueOrNull ?? const [];
-            if (starred.isEmpty && _referencedStarredRecords.isEmpty) {
+            final allRecords =
+                ref.watch(allGeneratedRecordsProvider).valueOrNull ?? const [];
+            if (allRecords.isEmpty && _referencedStarredRecords.isEmpty) {
               return const SizedBox.shrink();
             }
             return Padding(
@@ -1356,12 +1284,12 @@ class _RecordGenerationWizardSheetState
                   ActionChip(
                     visualDensity: VisualDensity.compact,
                     materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    avatar: const Icon(Icons.star_outline_rounded, size: 15),
+                    avatar: const Icon(Icons.description_outlined, size: 15),
                     label: const Text(
-                      '引用收藏文书',
+                      '引用历史文书',
                       style: TextStyle(fontSize: 12),
                     ),
-                    onPressed: () => _pickStarredRecords(starred),
+                    onPressed: () => _pickStarredRecords(allRecords),
                   ),
                   for (final m in _referencedStarredRecords)
                     InputChip(
@@ -1370,7 +1298,7 @@ class _RecordGenerationWizardSheetState
                       label: Text(
                         m.recordMeta?.starNote?.trim().isNotEmpty == true
                             ? m.recordMeta!.starNote!.trim()
-                            : (m.recordMeta?.templateName ?? '收藏文书'),
+                            : (m.recordMeta?.templateName ?? '历史文书'),
                         style: const TextStyle(fontSize: 12),
                       ),
                       onDeleted: () => setState(() {

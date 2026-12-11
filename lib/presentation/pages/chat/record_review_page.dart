@@ -501,6 +501,7 @@ class _RecordReviewPageState extends ConsumerState<RecordReviewPage> {
       if (!mounted || updated == null) return;
       setState(() => _message = updated);
       ref.invalidate(starredRecordsProvider);
+      ref.invalidate(allGeneratedRecordsProvider);
       ref.invalidate(messagesProvider(widget.patientId));
       showAppToast(context, '已收藏文书，再次点击星标可添加备注或取消');
       return;
@@ -540,6 +541,7 @@ class _RecordReviewPageState extends ConsumerState<RecordReviewPage> {
       if (!mounted || updated == null) return;
       setState(() => _message = updated);
       ref.invalidate(starredRecordsProvider);
+      ref.invalidate(allGeneratedRecordsProvider);
       ref.invalidate(messagesProvider(widget.patientId));
       showAppToast(context, '已取消收藏');
     } else if (action == 'note') {
@@ -579,6 +581,7 @@ class _RecordReviewPageState extends ConsumerState<RecordReviewPage> {
       if (!mounted || updated == null) return;
       setState(() => _message = updated);
       ref.invalidate(starredRecordsProvider);
+      ref.invalidate(allGeneratedRecordsProvider);
       ref.invalidate(messagesProvider(widget.patientId));
       showAppToast(context, '已更新收藏备注');
     }

@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:intl/intl.dart';
 import 'package:peipal/presentation/widgets/common/app_toast.dart';
 
 import '../../../data/services/content_template_extractor.dart';
@@ -10,6 +9,7 @@ import '../../../domain/models/content_template.dart';
 import '../../../domain/models/template.dart';
 import '../../../providers/providers.dart';
 import '../../widgets/chat/document_collate_sheet.dart';
+import '../../widgets/common/history_record_picker_sheet.dart';
 import 'template_ai_session_controller.dart';
 
 /// Doubao/DeepSeek-style conversational AI assistant sheet bound to a persistent
@@ -106,12 +106,13 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
   }
 
   Future<void> _pickStarredRecordAttachments() async {
-    final starred = await ref.read(messageRepositoryProvider).getStarredRecords();
+    final records =
+        await ref.read(messageRepositoryProvider).getAllGeneratedRecords();
     final patients = await ref.read(patientRepositoryProvider).getAll();
     if (!mounted) return;
 
-    if (starred.isEmpty) {
-      showAppToast(context, '暂无收藏文书，可在文书审阅页点击星标收藏');
+    if (records.isEmpty) {
+      showAppToast(context, '暂无历史已生成文书可引用');
       return;
     }
 
@@ -120,103 +121,17 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
         .whereType<StarredRecordAttachment>()
         .map((a) => a.record.id)
         .toSet();
-    final selected = Set<String>.from(existingIds);
 
-    final picked = await showModalBottomSheet<Set<String>>(
+    final picked = await showHistoryRecordPickerSheet(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheetState) {
-          final df = DateFormat('MM-dd HH:mm');
-          return ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(ctx).height * 0.7,
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(18, 14, 12, 8),
-                  child: Row(
-                    children: [
-                      const Text(
-                        '选择收藏文书',
-                        style: TextStyle(
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const Spacer(),
-                      FilledButton.tonal(
-                        style: FilledButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                        ),
-                        onPressed: () => Navigator.pop(ctx, selected),
-                        child: Text('确定 (${selected.length})'),
-                      ),
-                    ],
-                  ),
-                ),
-                const Divider(height: 1),
-                Flexible(
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: starred.length,
-                    itemBuilder: (_, i) {
-                      final m = starred[i];
-                      final meta = m.recordMeta;
-                      final title = (meta?.starNote?.trim().isNotEmpty == true)
-                          ? meta!.starNote!.trim()
-                          : (meta?.templateName ?? '已生成文书');
-                      final pName = patientNameById[m.patientId] ?? '';
-                      final subParts = [
-                        if (meta?.templateName != null &&
-                            meta!.templateName != title)
-                          meta.templateName!,
-                        if (pName.isNotEmpty) pName,
-                        df.format(m.createdAt.toLocal()),
-                      ];
-                      return CheckboxListTile(
-                        dense: true,
-                        value: selected.contains(m.id),
-                        title: Text(
-                          title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                        subtitle: Text(
-                          subParts.join(' · '),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 11.5),
-                        ),
-                        onChanged: (v) {
-                          setSheetState(() {
-                            if (v == true) {
-                              selected.add(m.id);
-                            } else {
-                              selected.remove(m.id);
-                            }
-                          });
-                        },
-                      );
-                    },
-                  ),
-                ),
-              ],
-            ),
-          );
-        },
-      ),
+      records: records,
+      initialSelectedIds: existingIds,
+      patientNameById: patientNameById,
+      title: '选择历史文书',
     );
 
     if (picked == null || !mounted) return;
-    final byId = {for (final m in starred) m.id: m};
+    final byId = {for (final m in records) m.id: m};
     final next = <StarredRecordAttachment>[];
     for (final id in picked) {
       final m = byId[id];
@@ -584,8 +499,8 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
           mainAxisSize: MainAxisSize.min,
           children: [
             ListTile(
-              leading: const Icon(Icons.star_outline_rounded),
-              title: const Text('引用收藏文书'),
+              leading: const Icon(Icons.description_outlined),
+              title: const Text('引用历史文书'),
               onTap: () => Navigator.pop(ctx, 'star'),
             ),
             ListTile(
@@ -750,7 +665,7 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
                       ),
               ),
 
-              // In-app reference bar (@ 收藏文书 / 其他模板) + active chips
+              // In-app reference bar (@ 历史文书 / 其他模板) + active chips
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 4, 14, 4),
                 child: SingleChildScrollView(
@@ -759,8 +674,8 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
                     children: [
                       _refPill(
                         cs,
-                        icon: Icons.star_outline_rounded,
-                        label: '收藏文书',
+                        icon: Icons.description_outlined,
+                        label: '历史文书',
                         onTap: ctrl.isSending
                             ? null
                             : _pickStarredRecordAttachments,
@@ -853,7 +768,7 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
                             }
                           },
                           decoration: InputDecoration(
-                            hintText: '输入要求，或输入 @ 引用收藏文书/模板',
+                            hintText: '输入要求，或输入 @ 引用历史文书/模板',
                             hintStyle: TextStyle(
                               fontSize: 13.5,
                               color: cs.onSurfaceVariant.withValues(alpha: 0.55),

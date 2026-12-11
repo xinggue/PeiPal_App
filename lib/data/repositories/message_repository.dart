@@ -157,6 +157,37 @@ class MessageRepository {
     );
   }
 
+  /// 获取全部（或指定文书类型的）历史已生成文书：已收藏文书排在前面，其余按生成时间倒序。
+  Future<List<Message>> getAllGeneratedRecords({
+    String? templateId,
+    int limit = 100,
+  }) async {
+    final db = await DatabaseHelper.database;
+    final hasTpl = templateId != null && templateId.isNotEmpty;
+    final maps = await db.query(
+      'messages',
+      where: hasTpl
+          ? "msg_type = 'generatedRecord' AND template_id = ?"
+          : "msg_type = 'generatedRecord'",
+      whereArgs: hasTpl ? [templateId] : null,
+      orderBy: 'created_at DESC',
+      limit: limit,
+    );
+    final rows = _safeMapRows(maps);
+    rows.sort((a, b) {
+      final aStar = a.recordMeta?.isStarred == true ? 0 : 1;
+      final bStar = b.recordMeta?.isStarred == true ? 0 : 1;
+      if (aStar != bStar) return aStar.compareTo(bStar);
+      if (aStar == 0) {
+        final at = a.recordMeta?.starredAt ?? a.createdAt;
+        final bt = b.recordMeta?.starredAt ?? b.createdAt;
+        return bt.compareTo(at);
+      }
+      return b.createdAt.compareTo(a.createdAt);
+    });
+    return rows;
+  }
+
   /// 获取全部（或指定文书类型的）已收藏文书，按收藏时间/创建时间倒序。
   Future<List<Message>> getStarredRecords({String? templateId}) async {
     final db = await DatabaseHelper.database;

@@ -72,6 +72,25 @@ class _FakeMessages implements MessageRepository {
   Future<Message?> getById(String id) async => items[id];
 
   @override
+  Future<List<Message>> getAllGeneratedRecords({
+    String? templateId,
+    int limit = 100,
+  }) async {
+    final rows = items.values
+        .where((m) =>
+            m.type == MessageType.generatedRecord &&
+            (templateId == null || m.templateId == templateId))
+        .toList();
+    rows.sort((a, b) {
+      final aStar = a.recordMeta?.isStarred == true ? 0 : 1;
+      final bStar = b.recordMeta?.isStarred == true ? 0 : 1;
+      if (aStar != bStar) return aStar.compareTo(bStar);
+      return b.createdAt.compareTo(a.createdAt);
+    });
+    return rows.take(limit).toList();
+  }
+
+  @override
   Future<List<Message>> getStarredRecords({String? templateId}) async =>
       items.values
           .where((m) =>
