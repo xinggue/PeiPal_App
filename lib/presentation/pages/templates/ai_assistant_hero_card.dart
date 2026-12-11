@@ -1,12 +1,14 @@
 import 'package:flutter/material.dart';
 
-/// Prominent animated top entry button for the AI Template Assistant placed
-/// above the template name card in [ContentTemplateEditorPage].
+/// Prominent animated top entry button for the AI assistant placed
+/// above the name card in [ContentTemplateEditorPage] and [TemplateEditorPage].
 class AiAssistantHeroCard extends StatefulWidget {
   final bool isSending;
   final String statusText;
   final int turnCount;
   final VoidCallback onTap;
+  final String title;
+  final String defaultSubtitle;
 
   const AiAssistantHeroCard({
     super.key,
@@ -14,6 +16,8 @@ class AiAssistantHeroCard extends StatefulWidget {
     required this.statusText,
     required this.turnCount,
     required this.onTap,
+    this.title = 'AI 模板助手',
+    this.defaultSubtitle = '对话生成、改编或优化内容模板',
   });
 
   @override
@@ -54,7 +58,7 @@ class _AiAssistantHeroCardState extends State<AiAssistantHeroCard>
         ? widget.statusText
         : (widget.turnCount > 0
             ? '已对话 ${widget.turnCount} 轮 · 点击继续调整'
-            : '对话生成、改编或优化内容模板');
+            : widget.defaultSubtitle);
 
     return Material(
       color: Colors.transparent,
@@ -131,9 +135,9 @@ class _AiAssistantHeroCardState extends State<AiAssistantHeroCard>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
-                      'AI 模板助手',
-                      style: TextStyle(
+                    Text(
+                      widget.title,
+                      style: const TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.w600,
                         color: Colors.white,

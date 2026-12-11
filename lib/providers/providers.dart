@@ -30,6 +30,7 @@ import '../data/services/task/task_center.dart';
 import '../data/services/processing_service.dart';
 import '../data/services/generation_engine.dart';
 import '../data/services/content_template_extractor.dart';
+import '../data/services/structure_field_assistant.dart';
 import '../data/services/sample_data_service.dart';
 import '../data/services/backup/session_backup_service.dart';
 import '../data/services/storage/macos_local_config_storage.dart';
@@ -480,6 +481,11 @@ final generationEngineProvider = Provider<GenerationEngine>((ref) {
 final contentTemplateExtractorProvider =
     Provider<ContentTemplateExtractor>((ref) {
   return ContentTemplateExtractor(ref.read(apiServiceProvider));
+});
+
+final structureFieldAssistantProvider =
+    Provider<StructureFieldAssistant>((ref) {
+  return StructureFieldAssistant(ref.read(apiServiceProvider));
 });
 
 final settingsRepositoryProvider = Provider<SettingsRepository>((ref) {

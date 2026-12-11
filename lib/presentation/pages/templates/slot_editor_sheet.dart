@@ -1,8 +1,8 @@
 import 'dart:convert';
 
-import 'package:peipal/presentation/widgets/common/app_toast.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:peipal/presentation/widgets/common/app_toast.dart';
 
 import '../../../domain/models/catalog_definition.dart';
 import '../../../domain/models/template.dart';
@@ -10,7 +10,14 @@ import '../../../providers/providers.dart';
 import '../../widgets/common/control_key_pad.dart';
 import '../../widgets/common/unsaved_changes_guard.dart';
 
-/// 全屏 / 大卡片式字段编辑器（对齐内容模板风格，字段名称永久展示，整行自适应延展）
+/// Simplified user-facing field kinds mapped losslessly onto [SlotType].
+/// Underlying [SlotType] preserves all 6 enum values for full backward compatibility.
+enum _SimpleFieldKind { text, singleChoice, multiChoice, date }
+
+/// Compact half-screen field editor sheet:
+/// - Main area shows only the 3 high-frequency fields: 字段名称 / 填写形式 / 默认值;
+/// - Low-frequency settings (关联标准词库 / 缺省按键动作 / 字段跳题与依赖条件)
+///   are collapsed under "高级设置" by default (auto-expands if a broken condition exists).
 class SlotEditorSheet extends StatefulWidget {
   final TemplateSlot? initialSlot;
   final List<TemplateSlot> existingSlots;
@@ -36,10 +43,7 @@ class SlotEditorSheet extends StatefulWidget {
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
+      backgroundColor: Colors.transparent,
       builder: (ctx) => SlotEditorSheet(
         initialSlot: initialSlot,
         existingSlots: existingSlots,
@@ -64,12 +68,35 @@ class _SlotEditorSheetState extends State<SlotEditorSheet> {
   Condition? _cond;
   String? _catalogType;
 
+  bool _advancedExpanded = false;
   bool _preKeyPadExpanded = false;
   bool _postKeyPadExpanded = false;
   late final String _initialSnapshot;
   bool _lastDirty = false;
 
   bool get _isEditing => widget.initialSlot != null;
+
+  _SimpleFieldKind get _simpleKind => switch (_type) {
+        SlotType.text || SlotType.multiline => _SimpleFieldKind.text,
+        SlotType.dropdown || SlotType.typedChoice => _SimpleFieldKind.singleChoice,
+        SlotType.checkbox => _SimpleFieldKind.multiChoice,
+        SlotType.date => _SimpleFieldKind.date,
+      };
+
+  bool get _needsOptions =>
+      _simpleKind == _SimpleFieldKind.singleChoice ||
+      _simpleKind == _SimpleFieldKind.multiChoice;
+
+  List<TemplateSlot> get _conditionCandidateSlots {
+    final seen = <String>{};
+    return widget.existingSlots
+        .where((s) => s.key != widget.initialSlot?.key && seen.add(s.key))
+        .toList();
+  }
+
+  bool get _hasBrokenCond =>
+      _cond != null &&
+      !_conditionCandidateSlots.any((s) => s.key == _cond!.field);
 
   String _computeSnapshot() => jsonEncode({
         'name': _nameCtrl.text,
@@ -92,21 +119,16 @@ class _SlotEditorSheetState extends State<SlotEditorSheet> {
     }
   }
 
-  List<TemplateSlot> get _conditionCandidateSlots {
-    final seen = <String>{};
-    return widget.existingSlots
-        .where((s) => s.key != widget.initialSlot?.key && seen.add(s.key))
-        .toList();
-  }
-
   @override
   void initState() {
     super.initState();
     final s = widget.initialSlot;
-    // 统一以用户看到的 label 为主要展示名称；若无 label 则 fallback 到 key
-    final initialName = (s != null && s.label.isNotEmpty) ? s.label : (s?.key ?? '');
-    _nameCtrl = TextEditingController(text: initialName)..addListener(_onTextChanged);
-    _dvCtrl = TextEditingController(text: s?.defaultValue ?? '')..addListener(_onTextChanged);
+    final initialName =
+        (s != null && s.label.isNotEmpty) ? s.label : (s?.key ?? '');
+    _nameCtrl = TextEditingController(text: initialName)
+      ..addListener(_onTextChanged);
+    _dvCtrl = TextEditingController(text: s?.defaultValue ?? '')
+      ..addListener(_onTextChanged);
     _optionsCtrl = TextEditingController(text: s?.options?.join('\n') ?? '')
       ..addListener(_onTextChanged);
     _preCtrl = TextEditingController(text: s?.preKeys.join(', ') ?? '')
@@ -116,6 +138,8 @@ class _SlotEditorSheetState extends State<SlotEditorSheet> {
     _type = s?.type ?? SlotType.text;
     _cond = s?.condition;
     _catalogType = s?.catalogType;
+    // Never hide a broken condition inside the collapsed section.
+    _advancedExpanded = _hasBrokenCond;
     _initialSnapshot = _computeSnapshot();
   }
 
@@ -134,6 +158,17 @@ class _SlotEditorSheetState extends State<SlotEditorSheet> {
     super.dispose();
   }
 
+  void _selectKind(_SimpleFieldKind kind) {
+    setState(() {
+      _type = switch (kind) {
+        _SimpleFieldKind.text => SlotType.text,
+        _SimpleFieldKind.singleChoice => SlotType.dropdown,
+        _SimpleFieldKind.multiChoice => SlotType.checkbox,
+        _SimpleFieldKind.date => SlotType.date,
+      };
+    });
+  }
+
   bool _submit({bool popOnSuccess = true}) {
     final name = _nameCtrl.text.trim();
     if (name.isEmpty) {
@@ -144,15 +179,18 @@ class _SlotEditorSheetState extends State<SlotEditorSheet> {
     if (_cond != null) {
       final validKeys = _conditionCandidateSlots.map((s) => s.key).toSet();
       if (_cond!.field.isEmpty || !validKeys.contains(_cond!.field)) {
+        if (!_advancedExpanded) {
+          setState(() => _advancedExpanded = true);
+        }
         showAppToast(context, '请选择有效的前置字段，或关闭显示条件');
         return false;
       }
     }
 
-    // 若原有 slot 存在 key 则复用原有 key；若是新增字段，直接以 name 作为 key
+    // Preserve original slot.key when editing so downstream content templates stay valid.
     final finalKey = widget.initialSlot?.key.isNotEmpty == true
         ? widget.initialSlot!.key
-        : name;
+        : _uniqueNewKey(name);
 
     final preKeys = _preCtrl.text
         .split(',')
@@ -165,9 +203,7 @@ class _SlotEditorSheetState extends State<SlotEditorSheet> {
         .where((s) => s.isNotEmpty)
         .toList();
 
-    final options = (_type == SlotType.dropdown ||
-            _type == SlotType.checkbox ||
-            _type == SlotType.typedChoice)
+    final options = _needsOptions
         ? _optionsCtrl.text
             .split('\n')
             .map((s) => s.trim())
@@ -199,337 +235,593 @@ class _SlotEditorSheetState extends State<SlotEditorSheet> {
     );
 
     widget.onSave(updated);
-    if (popOnSuccess) {
+    if (popOnSuccess && Navigator.canPop(context)) {
       Navigator.pop(context);
     }
     return true;
   }
 
+  String _uniqueNewKey(String base) {
+    final existing = widget.existingSlots.map((s) => s.key).toSet();
+    if (!existing.contains(base)) return base;
+    var n = 2;
+    while (existing.contains('${base}_$n')) {
+      n++;
+    }
+    return '${base}_$n';
+  }
+
+  String _advancedSummary(List<CatalogDefinition> catalogs) {
+    final parts = <String>[];
+    if (_catalogType != null && _catalogType!.isNotEmpty) {
+      final hit = catalogs.where((c) => c.id == _catalogType).firstOrNull;
+      parts.add(hit?.name ?? _catalogType!);
+    }
+    if (_preCtrl.text.trim().isNotEmpty || _postCtrl.text.trim().isNotEmpty) {
+      parts.add('按键');
+    }
+    if (_cond != null) {
+      parts.add(_hasBrokenCond ? '条件失效' : '条件');
+    }
+    return parts.join(' · ');
+  }
+
+  InputDecoration _fieldDecoration(
+    ColorScheme cs, {
+    String? hintText,
+    String? labelText,
+    String? errorText,
+  }) {
+    return InputDecoration(
+      labelText: labelText,
+      hintText: hintText,
+      errorText: errorText,
+      hintStyle: TextStyle(
+        fontSize: 13,
+        color: cs.onSurfaceVariant.withValues(alpha: 0.55),
+      ),
+      filled: true,
+      fillColor: cs.surface,
+      isDense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.6)),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.6)),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
     final dirty = _hasUnsavedChanges;
     _lastDirty = dirty;
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    final maxSheetHeight = MediaQuery.sizeOf(context).height * 0.88;
 
     return UnsavedChangesGuard(
       hasUnsavedChanges: dirty,
       content: '当前字段配置尚未保存，离开将会丢失修改。',
       onSave: () async => _submit(popOnSuccess: false),
-      child: Scaffold(
-      backgroundColor: Colors.transparent,
-      appBar: AppBar(
-        title: Text(_isEditing ? '配置字段属性' : '添加新字段'),
-        leading: IconButton(
-          icon: const Icon(Icons.close),
-          onPressed: () => Navigator.maybePop(context),
-        ),
-        actions: [
-          TextButton(
-            onPressed: _submit,
-            child: const Text('保存', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-          ),
-        ],
-      ),
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          children: [
-            // 1. 字段基本信息（整行延展自适应，名称永久置顶）
-            Card(
-              elevation: 0,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-                side: BorderSide(color: Theme.of(context).dividerColor.withAlpha(40)),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const Text(
-                      '字段名称',
-                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.blueGrey),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: _nameCtrl,
-                      minLines: 1,
-                      maxLines: null, // 根据内容自动向下延展
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                      decoration: const InputDecoration(
-                        hintText: '如：标题、正文……',
-                        border: OutlineInputBorder(),
-                        contentPadding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      child: Material(
+        color: cs.surfaceContainerLowest,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+        clipBehavior: Clip.antiAlias,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxSheetHeight),
+          child: SafeArea(
+            top: false,
+            child: Padding(
+              padding: EdgeInsets.only(bottom: bottomInset),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // Drag handle
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10, bottom: 4),
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: cs.outlineVariant.withValues(alpha: 0.7),
+                        borderRadius: BorderRadius.circular(999),
                       ),
                     ),
-                    const SizedBox(height: 16),
-                    DropdownButtonFormField<SlotType>(
-                      initialValue: _type,
-                      decoration: const InputDecoration(
-                        labelText: '输入形式',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                      items: const [
-                        DropdownMenuItem(value: SlotType.text, child: Text('单行文本')),
-                        DropdownMenuItem(value: SlotType.multiline, child: Text('多行文本')),
-                        DropdownMenuItem(value: SlotType.dropdown, child: Text('下拉点选')),
-                        DropdownMenuItem(value: SlotType.checkbox, child: Text('复选框组')),
-                        DropdownMenuItem(value: SlotType.typedChoice, child: Text('按键选录')),
-                        DropdownMenuItem(value: SlotType.date, child: Text('日期字段')),
-                      ],
-                      onChanged: (v) => setState(() => _type = v ?? SlotType.text),
-                    ),
-                    if (_type == SlotType.dropdown ||
-                        _type == SlotType.checkbox ||
-                        _type == SlotType.typedChoice) ...[
-                      const SizedBox(height: 16),
-                      const Text(
-                        '可选列表选项（每行一个）',
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: Colors.grey),
-                      ),
-                      const SizedBox(height: 6),
-                      TextField(
-                        controller: _optionsCtrl,
-                        minLines: 2,
-                        maxLines: null,
-                        decoration: const InputDecoration(
-                          hintText: '如：\n无\n有\n轻度\n重度',
-                          border: OutlineInputBorder(),
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 16),
-                    TextField(
-                      controller: _dvCtrl,
-                      minLines: 1,
-                      maxLines: null,
-                      decoration: const InputDecoration(
-                        labelText: '默认填充值（可选）',
-                        hintText: '未生成时使用的缺省内容',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 16),
-            // 1.5 关联标准词库
-            Card(
-              elevation: 0,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-                side: BorderSide(
-                    color: Theme.of(context).dividerColor.withAlpha(40)),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Consumer(
-                  builder: (context, ref, _) {
-                    final catalogs = (ref.watch(catalogsProvider).valueOrNull ??
-                            const <CatalogDefinition>[])
-                        .where((c) => c.isEnabled)
-                        .toList();
-                    return DropdownButtonFormField<String?>(
-                      initialValue: catalogs.any((c) => c.id == _catalogType)
-                          ? _catalogType
-                          : null,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: '关联标准词库',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                      items: [
-                        const DropdownMenuItem<String?>(
-                          value: null,
-                          child: Text('不关联'),
-                        ),
-                        for (final c in catalogs)
-                          DropdownMenuItem<String?>(
-                            value: c.id,
-                            child: Text(c.name),
-                          ),
-                      ],
-                      onChanged: (value) =>
-                          setState(() => _catalogType = value),
-                    );
-                  },
-                ),
-              ),
-            ),
-            const SizedBox(height: 16),
-            // 2. 键盘与输入动作（支持系统组合键与自由组合）
-            Card(
-              elevation: 0,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-                side: BorderSide(color: Theme.of(context).dividerColor.withAlpha(40)),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const Row(
+                  ),
+                  // Compact header
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 8, 8),
+                    child: Row(
                       children: [
-                        Icon(Icons.keyboard_outlined, size: 20, color: Colors.teal),
-                        SizedBox(width: 8),
                         Text(
-                          '按键输入动作',
-                          style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+                          _isEditing ? '编辑字段' : '添加字段',
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const Spacer(),
+                        TextButton(
+                          onPressed: _submit,
+                          child: const Text(
+                            '保存',
+                            style: TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.close, size: 20),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => Navigator.maybePop(context),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 12),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _preCtrl,
-                            maxLines: 1,
-                            decoration: const InputDecoration(
-                              labelText: '输入前动作',
-                              hintText: '如：{TAB}, {CTRL+A}, {DEL}',
-                              border: OutlineInputBorder(),
-                              isDense: true,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        FilledButton.tonalIcon(
-                          icon: Icon(_preKeyPadExpanded ? Icons.close : Icons.add, size: 16),
-                          label: Text(_preKeyPadExpanded ? '收起' : '添加按键'),
-                          style: FilledButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                          ),
-                          onPressed: () => setState(() => _preKeyPadExpanded = !_preKeyPadExpanded),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    ControlKeyPad(
-                      controller: _preCtrl,
-                      label: '快捷按键与系统组合键',
-                      isExpanded: _preKeyPadExpanded,
-                      onExpansionChanged: (v) => setState(() => _preKeyPadExpanded = v),
-                    ),
-                    const SizedBox(height: 28),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _postCtrl,
-                            maxLines: 1,
-                            decoration: const InputDecoration(
-                              labelText: '输入后动作',
-                              hintText: '如：{ENTER}, {TAB}',
-                              border: OutlineInputBorder(),
-                              isDense: true,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        FilledButton.tonalIcon(
-                          icon: Icon(_postKeyPadExpanded ? Icons.close : Icons.add, size: 16),
-                          label: Text(_postKeyPadExpanded ? '收起' : '添加按键'),
-                          style: FilledButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                          ),
-                          onPressed: () => setState(() => _postKeyPadExpanded = !_postKeyPadExpanded),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    ControlKeyPad(
-                      controller: _postCtrl,
-                      label: '快捷按键与系统组合键',
-                      isExpanded: _postKeyPadExpanded,
-                      onExpansionChanged: (v) => setState(() => _postKeyPadExpanded = v),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 16),
-            // 3. 跳题与显示条件
-            Card(
-              elevation: 0,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-                side: BorderSide(color: Theme.of(context).dividerColor.withAlpha(40)),
-              ),
-              child: Builder(
-                builder: (context) {
-                  final hasBrokenCond = _cond != null &&
-                      !_conditionCandidateSlots
-                          .any((s) => s.key == _cond!.field);
-                  return ExpansionTile(
-                    title: Text(
-                      hasBrokenCond
-                          ? '字段跳题与依赖条件 ⚠ (原字段已删除)'
-                          : '字段跳题与依赖条件 ${_cond != null ? "⚙ (已生效)" : ""}',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: hasBrokenCond
-                            ? Colors.red
-                            : (_cond != null ? Colors.blue : null),
-                      ),
-                    ),
-                    initiallyExpanded: _cond != null,
-                    childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                    children: [
-                      _buildConditionEditor(),
-                    ],
-                  );
-                },
-              ),
-            ),
-            const SizedBox(height: 24),
-            // 底部操作区：大保存按钮与删除按钮
-            Row(
-              children: [
-                if (_isEditing && widget.onDelete != null) ...[
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.delete_outline, color: Colors.red),
-                    label: const Text('删除', style: TextStyle(color: Colors.red)),
-                    style: OutlinedButton.styleFrom(
-                      side: const BorderSide(color: Colors.red),
-                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-                    ),
-                    onPressed: () {
-                      widget.onDelete!();
-                      Navigator.pop(context);
-                    },
                   ),
-                  const SizedBox(width: 12),
+                  Divider(
+                    height: 1,
+                    color: cs.outlineVariant.withValues(alpha: 0.4),
+                  ),
+                  // Scrollable body
+                  Flexible(
+                    child: ListView(
+                      shrinkWrap: true,
+                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+                      children: [
+                        // 1. 字段名称
+                        Row(
+                          children: [
+                            Text(
+                              '字段名称',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                            const Text(
+                              ' *',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.red,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        TextField(
+                          controller: _nameCtrl,
+                          minLines: 1,
+                          maxLines: null,
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                          ),
+                          decoration: _fieldDecoration(
+                            cs,
+                            hintText: '如：主诉、现病史、过敏史…',
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+
+                        // 2. 填写形式（4 项精简分段）
+                        Text(
+                          '填写形式',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        _buildKindSelector(cs),
+
+                        // 选项列表（仅单选/多选显示）
+                        if (_needsOptions) ...[
+                          const SizedBox(height: 12),
+                          Text(
+                            '可选选项（每行一个）',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: cs.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          TextField(
+                            controller: _optionsCtrl,
+                            minLines: 2,
+                            maxLines: 5,
+                            style: const TextStyle(fontSize: 13.5),
+                            decoration: _fieldDecoration(
+                              cs,
+                              hintText: '如：\n无\n有\n轻度\n重度',
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 14),
+
+                        // 3. 默认值（可选）
+                        Text(
+                          '默认值（可选）',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        TextField(
+                          controller: _dvCtrl,
+                          minLines: 1,
+                          maxLines: 3,
+                          style: const TextStyle(fontSize: 13.5),
+                          decoration: _fieldDecoration(
+                            cs,
+                            hintText: '未生成时使用的缺省内容',
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+
+                        // 4. 高级设置（默认折叠：词库 / 缺省按键 / 跳题条件）
+                        _buildAdvancedSection(cs),
+                        const SizedBox(height: 18),
+
+                        // 底部保存 / 删除
+                        Row(
+                          children: [
+                            if (_isEditing && widget.onDelete != null) ...[
+                              OutlinedButton.icon(
+                                icon: const Icon(
+                                  Icons.delete_outline,
+                                  size: 18,
+                                  color: Colors.red,
+                                ),
+                                label: const Text(
+                                  '删除',
+                                  style: TextStyle(color: Colors.red),
+                                ),
+                                style: OutlinedButton.styleFrom(
+                                  side: BorderSide(
+                                    color: Colors.red.withValues(alpha: 0.55),
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                    vertical: 12,
+                                  ),
+                                ),
+                                onPressed: () {
+                                  widget.onDelete!();
+                                  if (Navigator.canPop(context)) {
+                                    Navigator.pop(context);
+                                  }
+                                },
+                              ),
+                              const SizedBox(width: 10),
+                            ],
+                            Expanded(
+                              child: FilledButton(
+                                style: FilledButton.styleFrom(
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 12),
+                                ),
+                                onPressed: _submit,
+                                child: Text(
+                                  _isEditing ? '保存字段' : '添加字段',
+                                  style: const TextStyle(
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
-                Expanded(
-                  child: FilledButton.icon(
-                    icon: const Icon(Icons.check),
-                    label: Text(_isEditing ? '保存字段配置' : '确定添加字段',
-                        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
-                    style: FilledButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                    ),
-                    onPressed: _submit,
-                  ),
-                ),
-              ],
+              ),
             ),
-            const SizedBox(height: 32),
-          ],
+          ),
         ),
-      ),
       ),
     );
   }
 
-  Widget _buildConditionEditor() {
+  Widget _buildKindSelector(ColorScheme cs) {
+    const items = [
+      (_SimpleFieldKind.text, '文本'),
+      (_SimpleFieldKind.singleChoice, '单选'),
+      (_SimpleFieldKind.multiChoice, '多选'),
+      (_SimpleFieldKind.date, '日期'),
+    ];
+    final current = _simpleKind;
+
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHighest.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.45)),
+      ),
+      child: Row(
+        children: [
+          for (final (kind, label) in items)
+            Expanded(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _selectKind(kind),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 140),
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  decoration: BoxDecoration(
+                    color: current == kind ? cs.surface : Colors.transparent,
+                    borderRadius: BorderRadius.circular(7),
+                    boxShadow: current == kind
+                        ? [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.06),
+                              blurRadius: 3,
+                              offset: const Offset(0, 1),
+                            ),
+                          ]
+                        : null,
+                  ),
+                  alignment: Alignment.center,
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight:
+                          current == kind ? FontWeight.w600 : FontWeight.w500,
+                      color: current == kind
+                          ? cs.primary
+                          : cs.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAdvancedSection(ColorScheme cs) {
+    return Consumer(
+      builder: (context, ref, _) {
+        final catalogs = (ref.watch(catalogsProvider).valueOrNull ??
+                const <CatalogDefinition>[])
+            .where((c) => c.isEnabled)
+            .toList();
+        final summary = _advancedSummary(catalogs);
+        final broken = _hasBrokenCond;
+
+        return Material(
+          color: cs.surfaceContainerLow,
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(
+              color: broken
+                  ? Colors.red.withValues(alpha: 0.55)
+                  : cs.outlineVariant.withValues(alpha: 0.5),
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              InkWell(
+                onTap: () =>
+                    setState(() => _advancedExpanded = !_advancedExpanded),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 11,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        _advancedExpanded
+                            ? Icons.keyboard_arrow_down_rounded
+                            : Icons.keyboard_arrow_right_rounded,
+                        size: 18,
+                        color: broken ? Colors.red : cs.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        '高级设置',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: broken ? Colors.red : cs.onSurface,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          summary.isNotEmpty
+                              ? summary
+                              : '词库 · 按键 · 跳题条件',
+                          textAlign: TextAlign.end,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: broken
+                                ? Colors.red
+                                : cs.onSurfaceVariant.withValues(
+                                    alpha: summary.isNotEmpty ? 0.9 : 0.65,
+                                  ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (_advancedExpanded) ...[
+                Divider(
+                  height: 1,
+                  color: cs.outlineVariant.withValues(alpha: 0.4),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // 1. 关联标准词库
+                      DropdownButtonFormField<String?>(
+                        initialValue: catalogs.any((c) => c.id == _catalogType)
+                            ? _catalogType
+                            : null,
+                        isExpanded: true,
+                        decoration: _fieldDecoration(
+                          cs,
+                          labelText: '关联标准词库',
+                        ),
+                        items: [
+                          const DropdownMenuItem<String?>(
+                            value: null,
+                            child: Text('不关联'),
+                          ),
+                          for (final c in catalogs)
+                            DropdownMenuItem<String?>(
+                              value: c.id,
+                              child: Text(c.name),
+                            ),
+                        ],
+                        onChanged: (value) =>
+                            setState(() => _catalogType = value),
+                      ),
+                      const SizedBox(height: 14),
+
+                      // 2. 缺省按键动作
+                      Text(
+                        '缺省按键动作',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _preCtrl,
+                              maxLines: 1,
+                              style: const TextStyle(fontSize: 13),
+                              decoration: _fieldDecoration(
+                                cs,
+                                labelText: '输入前动作',
+                                hintText: '{TAB}, {CTRL+A}',
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton.tonalIcon(
+                            icon: Icon(
+                              _preKeyPadExpanded ? Icons.close : Icons.add,
+                              size: 15,
+                            ),
+                            label: Text(
+                              _preKeyPadExpanded ? '收起' : '按键',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            style: FilledButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 10,
+                              ),
+                            ),
+                            onPressed: () => setState(
+                              () => _preKeyPadExpanded = !_preKeyPadExpanded,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      ControlKeyPad(
+                        controller: _preCtrl,
+                        label: '快捷按键与系统组合键',
+                        isExpanded: _preKeyPadExpanded,
+                        onExpansionChanged: (v) =>
+                            setState(() => _preKeyPadExpanded = v),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _postCtrl,
+                              maxLines: 1,
+                              style: const TextStyle(fontSize: 13),
+                              decoration: _fieldDecoration(
+                                cs,
+                                labelText: '输入后动作',
+                                hintText: '{ENTER}, {TAB}',
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton.tonalIcon(
+                            icon: Icon(
+                              _postKeyPadExpanded ? Icons.close : Icons.add,
+                              size: 15,
+                            ),
+                            label: Text(
+                              _postKeyPadExpanded ? '收起' : '按键',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            style: FilledButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 10,
+                              ),
+                            ),
+                            onPressed: () => setState(
+                              () => _postKeyPadExpanded = !_postKeyPadExpanded,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      ControlKeyPad(
+                        controller: _postCtrl,
+                        label: '快捷按键与系统组合键',
+                        isExpanded: _postKeyPadExpanded,
+                        onExpansionChanged: (v) =>
+                            setState(() => _postKeyPadExpanded = v),
+                      ),
+                      const SizedBox(height: 14),
+                      Divider(
+                        height: 1,
+                        color: cs.outlineVariant.withValues(alpha: 0.4),
+                      ),
+                      const SizedBox(height: 8),
+
+                      // 3. 字段跳题与依赖条件
+                      _buildConditionEditor(cs),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildConditionEditor(ColorScheme cs) {
     final candidates = _conditionCandidateSlots;
     final hasValidField =
         _cond != null && candidates.any((s) => s.key == _cond!.field);
@@ -543,7 +835,17 @@ class _SlotEditorSheetState extends State<SlotEditorSheet> {
       children: [
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
-          title: const Text('启用显示条件', style: TextStyle(fontSize: 13)),
+          dense: true,
+          title: Text(
+            missingField != null
+                ? '字段跳题与依赖条件 ⚠'
+                : '字段跳题与依赖条件',
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: missingField != null ? Colors.red : cs.onSurface,
+            ),
+          ),
           value: _cond != null,
           onChanged: (v) {
             setState(() {
@@ -557,20 +859,19 @@ class _SlotEditorSheetState extends State<SlotEditorSheet> {
           },
         ),
         if (_cond != null) ...[
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           DropdownButtonFormField<String>(
             initialValue: hasValidField ? _cond!.field : null,
             isExpanded: true,
             hint: Text(
               candidates.isEmpty ? '暂无可选前置字段' : '请选择前置字段',
             ),
-            decoration: InputDecoration(
+            decoration: _fieldDecoration(
+              cs,
               labelText: '控制前置字段',
               errorText: missingField != null
                   ? '原前置字段「$missingField」已删除，请重新选择或关闭条件'
                   : null,
-              border: const OutlineInputBorder(),
-              isDense: true,
             ),
             items: candidates
                 .map((s) => DropdownMenuItem(
@@ -596,20 +897,43 @@ class _SlotEditorSheetState extends State<SlotEditorSheet> {
           const SizedBox(height: 10),
           DropdownButtonFormField<ConditionOperator>(
             initialValue: _cond!.operator,
-            decoration: const InputDecoration(
+            decoration: _fieldDecoration(
+              cs,
               labelText: '逻辑判断关系',
-              border: OutlineInputBorder(),
-              isDense: true,
             ),
             items: const [
-              DropdownMenuItem(value: ConditionOperator.equals, child: Text('等于')),
-              DropdownMenuItem(value: ConditionOperator.notEquals, child: Text('不等于')),
-              DropdownMenuItem(value: ConditionOperator.contains, child: Text('包含')),
-              DropdownMenuItem(value: ConditionOperator.notEmpty, child: Text('非空')),
-              DropdownMenuItem(value: ConditionOperator.isEmpty, child: Text('为空')),
-              DropdownMenuItem(value: ConditionOperator.greaterThan, child: Text('大于 (数值)')),
-              DropdownMenuItem(value: ConditionOperator.lessThan, child: Text('小于 (数值)')),
-              DropdownMenuItem(value: ConditionOperator.inList, child: Text('属于列表之一')),
+              DropdownMenuItem(
+                value: ConditionOperator.equals,
+                child: Text('等于'),
+              ),
+              DropdownMenuItem(
+                value: ConditionOperator.notEquals,
+                child: Text('不等于'),
+              ),
+              DropdownMenuItem(
+                value: ConditionOperator.contains,
+                child: Text('包含'),
+              ),
+              DropdownMenuItem(
+                value: ConditionOperator.notEmpty,
+                child: Text('非空'),
+              ),
+              DropdownMenuItem(
+                value: ConditionOperator.isEmpty,
+                child: Text('为空'),
+              ),
+              DropdownMenuItem(
+                value: ConditionOperator.greaterThan,
+                child: Text('大于 (数值)'),
+              ),
+              DropdownMenuItem(
+                value: ConditionOperator.lessThan,
+                child: Text('小于 (数值)'),
+              ),
+              DropdownMenuItem(
+                value: ConditionOperator.inList,
+                child: Text('属于列表之一'),
+              ),
             ],
             onChanged: (op) {
               if (op != null) {
@@ -629,12 +953,11 @@ class _SlotEditorSheetState extends State<SlotEditorSheet> {
             const SizedBox(height: 10),
             TextFormField(
               initialValue: _cond!.value ?? _cond!.valueList?.join(',') ?? '',
-              decoration: InputDecoration(
+              decoration: _fieldDecoration(
+                cs,
                 labelText: _cond!.operator == ConditionOperator.inList
                     ? '比对值列表 (英文逗号分隔)'
                     : '目标比对值',
-                border: const OutlineInputBorder(),
-                isDense: true,
               ),
               onChanged: (val) {
                 if (_cond!.operator == ConditionOperator.inList) {

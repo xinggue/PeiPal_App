@@ -19,17 +19,19 @@ void main() {
         ),
       ],
       child: MaterialApp(
-        home: SlotEditorSheet(
-          initialSlot: initialSlot,
-          existingSlots: existingSlots,
-          onSave: onSave,
+        home: Scaffold(
+          body: SlotEditorSheet(
+            initialSlot: initialSlot,
+            existingSlots: existingSlots,
+            onSave: onSave,
+          ),
         ),
       ),
     );
   }
 
   testWidgets(
-      'editing slot with condition referencing deleted field does not crash and allows recovery',
+      'editing slot with condition referencing deleted field auto-expands advanced settings and allows recovery',
       (tester) async {
     final slotA = TemplateSlot(
       key: '糖尿病病程',
@@ -59,8 +61,8 @@ void main() {
 
     expect(tester.takeException(), isNull);
 
-    // Scroll down to condition section
-    await tester.drag(find.byType(ListView), const Offset(0, -500));
+    // Broken condition automatically expands "高级设置" so the error is visible
+    await tester.drag(find.byType(ListView), const Offset(0, -400));
     await tester.pumpAndSettle();
 
     expect(find.textContaining('原前置字段「有无糖尿病」已删除'), findsOneWidget);
@@ -75,6 +77,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // Disabling condition allows saving cleanly
+    await tester.ensureVisible(find.byType(Switch));
     await tester.tap(find.byType(Switch));
     await tester.pumpAndSettle();
     await tester.tap(find.text('保存'));
@@ -109,12 +112,15 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.drag(find.byType(ListView), const Offset(0, -500));
+    // Advanced settings collapsed by default; tap to expand
+    expect(find.byType(Switch), findsNothing);
+    await tester.tap(find.text('高级设置'));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.textContaining('字段跳题与依赖条件'));
+    await tester.drag(find.byType(ListView), const Offset(0, -400));
     await tester.pumpAndSettle();
 
+    await tester.ensureVisible(find.byType(Switch));
     await tester.tap(find.byType(Switch));
     await tester.pumpAndSettle();
 
@@ -144,16 +150,60 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.drag(find.byType(ListView), const Offset(0, -500));
+    await tester.tap(find.text('高级设置'));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.textContaining('字段跳题与依赖条件'));
+    await tester.drag(find.byType(ListView), const Offset(0, -400));
     await tester.pumpAndSettle();
 
+    await tester.ensureVisible(find.byType(Switch));
     await tester.tap(find.byType(Switch));
     await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull);
     expect(find.text('暂无可选前置字段'), findsOneWidget);
+  });
+
+  testWidgets(
+      '4-kind segmented selector toggles options input and preserves slot key on rename',
+      (tester) async {
+    const existing = TemplateSlot(
+      key: '查体',
+      label: '查体',
+      type: SlotType.multiline,
+    );
+    TemplateSlot? saved;
+    await tester.pumpWidget(
+      wrapSheet(
+        initialSlot: existing,
+        existingSlots: const [existing],
+        onSave: (s) => saved = s,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Options box hidden for text/multiline
+    expect(find.text('可选选项（每行一个）'), findsNothing);
+
+    // Switch to 单选 -> options box appears
+    await tester.tap(find.text('单选'));
+    await tester.pumpAndSettle();
+    expect(find.text('可选选项（每行一个）'), findsOneWidget);
+
+    // Rename label and fill options
+    final nameField = find.byType(TextField).first;
+    await tester.enterText(nameField, '专科查体');
+    final optionsField = find.byType(TextField).at(1);
+    await tester.enterText(optionsField, '正常\n异常');
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+
+    expect(saved, isNotNull);
+    expect(saved!.key, '查体'); // Original key locked!
+    expect(saved!.label, '专科查体');
+    expect(saved!.type, SlotType.dropdown);
+    expect(saved!.options, ['正常', '异常']);
   });
 }

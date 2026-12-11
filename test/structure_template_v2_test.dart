@@ -1,0 +1,282 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:peipal/data/services/structure_field_assistant.dart';
+import 'package:peipal/domain/models/catalog_definition.dart';
+import 'package:peipal/domain/models/pipeline_graph.dart';
+import 'package:peipal/domain/models/structure_field_summary.dart';
+import 'package:peipal/domain/models/template.dart';
+import 'package:peipal/presentation/pages/templates/template_editor_page.dart';
+import 'package:peipal/providers/providers.dart';
+import 'package:peipal/providers/storefront_compliance_provider.dart';
+
+void main() {
+  group('PipelineGraph DAG utilities', () {
+    const slots = [
+      TemplateSlot(key: 's1', label: '主诉', type: SlotType.text, order: 0),
+      TemplateSlot(key: 's2', label: '现病史', type: SlotType.text, order: 1),
+      TemplateSlot(key: 's3', label: '诊断', type: SlotType.text, order: 2),
+      TemplateSlot(key: 's4', label: '计划', type: SlotType.text, order: 3),
+    ];
+
+    test('computeTopologicalSteps respects edges and groups', () {
+      final start = PipelineNode(id: 'start', label: '起点', col: 0, row: 0);
+      final n1 = PipelineNode(
+          id: 'n1', label: '主诉', slotKeys: ['s1'], col: 1, row: 0, group: 1);
+      final n2 = PipelineNode(
+          id: 'n2', label: '现病史', slotKeys: ['s2'], col: 1, row: 1, group: 1);
+      final n3 = PipelineNode(
+          id: 'n3', label: '诊断', slotKeys: ['s3'], col: 2, row: 0);
+      final n4 = PipelineNode(
+          id: 'n4', label: '计划', slotKeys: ['s4'], col: 3, row: 0);
+
+      final graph = PipelineGraph(
+        nodes: [start, n1, n2, n3, n4],
+        edges: const [
+          PipelineEdge(from: 'start', to: 'n1'),
+          PipelineEdge(from: 'n1', to: 'n3'),
+          PipelineEdge(from: 'n3', to: 'n4'),
+        ],
+      );
+
+      final steps = graph.computeTopologicalSteps(slots);
+      expect(steps.length, 3);
+      expect(steps[0].stepIndex, 1);
+      expect(steps[0].slotKeys, ['s1', 's2']);
+      expect(steps[1].stepIndex, 2);
+      expect(steps[1].slotKeys, ['s3']);
+      expect(steps[2].stepIndex, 3);
+      expect(steps[2].slotKeys, ['s4']);
+    });
+
+    test('wouldCreateCycle catches direct, transitive, self, and group loops', () {
+      final n1 = PipelineNode(id: 'n1', label: 'A', slotKeys: ['s1'], group: 1);
+      final n2 = PipelineNode(id: 'n2', label: 'B', slotKeys: ['s2'], group: 1);
+      final n3 = PipelineNode(id: 'n3', label: 'C', slotKeys: ['s3']);
+      final n4 = PipelineNode(id: 'n4', label: 'D', slotKeys: ['s4']);
+
+      final graph = PipelineGraph(
+        nodes: [n1, n2, n3, n4],
+        edges: const [
+          PipelineEdge(from: 'n1', to: 'n3'),
+          PipelineEdge(from: 'n3', to: 'n4'),
+        ],
+      );
+
+      expect(graph.wouldCreateCycle('n1', 'n1'), isTrue);
+      expect(graph.wouldCreateCycle('n1', 'n2'), isTrue); // same group
+      expect(graph.wouldCreateCycle('n3', 'n1'), isTrue); // direct back-edge
+      expect(graph.wouldCreateCycle('n4', 'n2'), isTrue); // transitive to group
+      expect(graph.wouldCreateCycle('n1', 'n4'), isFalse); // valid shortcut
+    });
+
+    test('nextGroupId avoids colliding with existing groups after reload', () {
+      final graph = PipelineGraph(
+        nodes: [
+          PipelineNode(id: 'a', label: 'A', group: 2),
+          PipelineNode(id: 'b', label: 'B', group: 2),
+        ],
+        groupPrompts: {5: 'legacy'},
+      );
+      expect(graph.nextGroupId(), 6);
+    });
+
+    test('autoLayout orders columns by longest path depth', () {
+      final start = PipelineNode(id: 'start', label: '起点', col: 4, row: 4);
+      final n1 = PipelineNode(id: 'n1', label: '提取', slotKeys: ['s1'], col: 0, row: 0);
+      final n2 = PipelineNode(id: 'n2', label: '诊断', slotKeys: ['s3'], col: 0, row: 0);
+      final graph = PipelineGraph(
+        nodes: [start, n1, n2],
+        edges: const [
+          PipelineEdge(from: 'start', to: 'n1'),
+          PipelineEdge(from: 'n1', to: 'n2'),
+        ],
+      );
+
+      graph.autoLayout();
+      expect(start.col, 0);
+      expect(n1.col, 1);
+      expect(n2.col, 2);
+    });
+
+    test('pruneDeletedSlots and unassignedSlots stay in sync', () {
+      final n1 = PipelineNode(id: 'n1', label: '提取', slotKeys: ['s1', 'deleted']);
+      final graph = PipelineGraph(nodes: [n1]);
+      graph.pruneDeletedSlots({'s1', 's2', 's3', 's4'});
+
+      expect(n1.slotKeys, ['s1']);
+      expect(graph.unassignedSlots(slots).map((s) => s.key), ['s2', 's3', 's4']);
+    });
+  });
+
+  group('StructureFieldAssistant (add-only)', () {
+    test('parseResponse deduplicates existing fields and validates types/catalogs', () {
+      const existing = [
+        TemplateSlot(key: '主诉', label: '主诉', type: SlotType.text),
+      ];
+      const raw = '''
+{
+  "reply": "已从申请单提取 4 个新字段。",
+  "suggested_doc_name": "胃镜检查申请单",
+  "fields": [
+    {"label": "主诉", "type": "text"},
+    {"label": "过敏史", "type": "dropdown", "options": ["无", "有"], "default_value": "无"},
+    {"label": "检查日期", "type": "date"},
+    {"label": "无选项单选", "type": "dropdown", "options": []},
+    {"label": "临床诊断", "type": "text", "catalog_type": "diagnosis"},
+    {"label": "未知词库", "type": "text", "catalog_type": "nonexistent"},
+    {"label": "过敏史", "type": "text"}
+  ]
+}
+''';
+      final result = StructureFieldAssistant.parseResponse(
+        raw,
+        existingSlots: existing,
+        validCatalogIds: {'diagnosis', 'procedure'},
+      );
+
+      expect(result.suggestedDocName, '胃镜检查申请单');
+      expect(result.suggestedFields.map((f) => f.label).toList(), [
+        '过敏史',
+        '检查日期',
+        '无选项单选',
+        '临床诊断',
+        '未知词库',
+      ]);
+
+      expect(result.suggestedFields[0].type, SlotType.dropdown);
+      expect(result.suggestedFields[0].options, ['无', '有']);
+      expect(result.suggestedFields[0].defaultValue, '无');
+      expect(result.suggestedFields[1].type, SlotType.date);
+      // Choice type with empty options degrades safely to text
+      expect(result.suggestedFields[2].type, SlotType.text);
+      expect(result.suggestedFields[2].options, isNull);
+      expect(result.suggestedFields[3].catalogType, 'diagnosis');
+      expect(result.suggestedFields[4].catalogType, isNull);
+    });
+  });
+
+  group('buildSlotDisplayTags', () {
+    test('plain text slot produces zero visual noise tags', () {
+      const s = TemplateSlot(key: '主诉', label: '主诉', type: SlotType.text);
+      expect(buildSlotDisplayTags(slot: s, allSlots: const [s]), isEmpty);
+    });
+
+    test('non-default slot attributes produce compact tags', () {
+      const s1 = TemplateSlot(
+        key: '过敏史',
+        label: '过敏史',
+        type: SlotType.dropdown,
+        defaultValue: '无',
+        catalogType: 'diagnosis',
+        condition: Condition(
+          field: 'missing_slot',
+          operator: ConditionOperator.equals,
+          value: '有',
+        ),
+      );
+      final tags = buildSlotDisplayTags(
+        slot: s1,
+        allSlots: const [s1],
+        catalogNameById: const {'diagnosis': '诊断词库'},
+      );
+      expect(tags.map((t) => t.label).toList(), [
+        '单选',
+        '默认: 无',
+        '诊断词库',
+        '⚠ 条件失效',
+      ]);
+      expect(tags.last.tone, SlotTagTone.danger);
+    });
+  });
+
+  group('TemplateEditorPage widget flows', () {
+    testWidgets('inline quick-add appends text field without modal and opens ComfyUI subpage',
+        (tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            catalogsProvider.overrideWith(
+              (ref) async => const <CatalogDefinition>[],
+            ),
+            isChinaAiRestrictedProvider.overrideWith((ref) => false),
+          ],
+          child: const MaterialApp(
+            home: TemplateEditorPage(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('AI 字段助手'), findsOneWidget);
+      expect(find.text('解析流程'), findsOneWidget);
+      expect(find.text('输入流程'), findsOneWidget);
+      expect(find.text('字段列表 (0)'), findsOneWidget);
+
+      // Quick-add a field inline
+      final quickField = find.widgetWithText(
+        TextField,
+        '输入字段名，一键添加文本字段…',
+      );
+      await tester.ensureVisible(quickField);
+      await tester.enterText(quickField, '主诉');
+      await tester.tap(find.text('添加'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('字段列表 (1)'), findsOneWidget);
+      expect(find.text('主诉'), findsOneWidget);
+
+      // Open ComfyUI pipeline subpage
+      await tester.drag(find.byType(ListView).first, const Offset(0, 300));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('解析流程'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('自动排布'), findsOneWidget);
+      expect(find.textContaining('拓扑序：'), findsOneWidget);
+
+      // Return to main page cleanly
+      await tester.tap(find.text('完成'));
+      await tester.pumpAndSettle();
+      expect(find.text('新建文书类型'), findsOneWidget);
+    });
+
+    testWidgets('read-only Hub preview honors initialTabIndex for pipeline',
+        (tester) async {
+      final preview = Template(
+        name: '测试文书',
+        slots: const [
+          TemplateSlot(key: '主诉', label: '主诉', type: SlotType.text),
+        ],
+        pipeline: PipelineGraph(
+          nodes: [
+            PipelineNode(id: 's', label: '起点', col: 0, row: 0),
+            PipelineNode(id: 'n1', label: '主诉', slotKeys: ['主诉'], col: 1, row: 0),
+          ],
+          edges: const [PipelineEdge(from: 's', to: 'n1')],
+        ),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            catalogsProvider.overrideWith(
+              (ref) async => const <CatalogDefinition>[],
+            ),
+          ],
+          child: MaterialApp(
+            home: TemplateEditorPage(
+              previewTemplate: preview,
+              initialTabIndex: 1,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('预览文书类型'), findsOneWidget);
+      expect(find.textContaining('拓扑序：'), findsOneWidget);
+      expect(find.text('AI 字段助手'), findsNothing);
+    });
+  });
+}

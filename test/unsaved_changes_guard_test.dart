@@ -169,10 +169,12 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Open, switch to 输入流程 tab (triggers block solidification), then back: should NOT prompt
+    // Open, enter full-screen 输入流程 subpage (triggers block solidification), return, then exit: should NOT prompt
     await tester.tap(find.text('OPEN_TEMPLATE'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('输入流程'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();

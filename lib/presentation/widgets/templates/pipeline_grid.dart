@@ -1,11 +1,19 @@
-import 'package:peipal/presentation/widgets/common/app_toast.dart';
-import 'package:peipal/presentation/widgets/common/app_sheet.dart';
 import 'dart:math';
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
+import 'package:peipal/presentation/widgets/common/app_sheet.dart';
+import 'package:peipal/presentation/widgets/common/app_toast.dart';
 
 import '../../../../domain/models/pipeline_graph.dart';
 import '../../../../domain/models/template.dart';
 
+/// ComfyUI-style interactive node & wire canvas for [PipelineGraph]:
+/// - Dot-grid canvas with pinch-to-zoom & pan via [InteractiveViewer]
+/// - Direct drag-to-move for nodes, groups, and multi-selection with grid snap
+/// - Sleek 12px ports with 44px touch targets, cycle detection, and smooth Bezier wires
+/// - Live topological execution badges (#1, #2, ...) & bottom execution chain preview
+/// - One-tap topological auto-layout, fit-to-view, and unassigned slot quick-assign
 class PipelineGrid extends StatefulWidget {
   final PipelineGraph graph;
   final List<TemplateSlot> allSlots;
@@ -22,168 +30,597 @@ class PipelineGrid extends StatefulWidget {
     this.readOnly = false,
   });
 
-  static const gridW = 240;
-  static const gridH = 60;
-  static const pad = 44;
-  static const nodeW = 150.0;
-  static const nodeH = 56.0;
-  static const portD = 40.0; // port diameter ~75% of node height
-  static const portHitSize = 56.0; // full interactive hit box for each port
-  static const portHitPad = portHitSize / 2;
+  static const double gridW = 228.0;
+  static const double gridH = 88.0;
+  static const double pad = 56.0;
+  static const double nodeW = 164.0;
+  static const double nodeH = 68.0;
+  static const double folderH = 124.0;
+  static const double portD = 12.0;
+  static const double portHitSize = 44.0;
+  static const double portHitPad = portHitSize / 2;
 
   @override
   State<PipelineGrid> createState() => _PipelineGridState();
 }
 
 class _PipelineGridState extends State<PipelineGrid> {
-  void _previewNode(String title, String prompt, List<String> keys) {
-    showDialog<void>(context: context, builder: (ctx) => AlertDialog(
-      title: Text(title),
-      content: SingleChildScrollView(child: SelectableText([
-        if (keys.isNotEmpty) keys.map((k) => widget.allSlots.where((s) => s.key == k).firstOrNull?.label ?? k).join('、'),
-        if (prompt.isNotEmpty) prompt,
-      ].join('\n\n'))),
-      actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('关闭'))],
-    ));
-  }
-  int _connectingFromIdx = -1;
-  int _movingIdx = -1;
-  int _movingGroup = -1;
-  bool _multiMove = false;
+  final TransformationController _txCtrl = TransformationController();
+  Size _viewportSize = const Size(380, 520);
+
+  String? _connectingFromNodeId;
+  String? _activeNodeId;
+  int? _activeGroupId;
+
   bool _selectMode = false;
   final Set<String> _selectedIds = {};
-  int _nextGroup = 1;
 
-  int get _maxCol => widget.graph.nodes.fold(0, (m,n) => n.col>m?n.col:m) + 2;
-  int get _maxRow => widget.graph.nodes.fold(0, (m,n) => n.row>m?n.row:m) + 2;
+  // Live drag tracking in canvas coordinates
+  String? _draggingNodeId;
+  int? _draggingGroupId;
+  bool _draggingSelection = false;
+  Offset _dragPixelDelta = Offset.zero;
+  double _currentScale = 1.0;
 
-  Offset _pos(PipelineNode n) => Offset((n.col*PipelineGrid.gridW+PipelineGrid.pad).toDouble(), (n.row*PipelineGrid.gridH+PipelineGrid.pad).toDouble());
-  Rect _rect(PipelineNode n) {
-    final p=_folderPos(n);
-    return n.isGrouped
-        ? Rect.fromLTWH(p.dx,p.dy,PipelineGrid.nodeW,PipelineGrid.nodeH*2)
-        : Rect.fromLTWH(p.dx,p.dy,PipelineGrid.nodeW,PipelineGrid.nodeH);
+  @override
+  void initState() {
+    super.initState();
+    _txCtrl.addListener(_onTransformChanged);
   }
 
-  /// Position of a node's folder (or itself if standalone). Grouped nodes
-  /// all map to the folder = position of the group's first member.
+  @override
+  void dispose() {
+    _txCtrl.removeListener(_onTransformChanged);
+    _txCtrl.dispose();
+    super.dispose();
+  }
+
+  void _onTransformChanged() {
+    final s = _txCtrl.value.getMaxScaleOnAxis();
+    if ((s - _currentScale).abs() > 0.01 && mounted) {
+      setState(() => _currentScale = s);
+    }
+  }
+
+  int get _maxCol =>
+      widget.graph.nodes.fold(0, (m, n) => n.col > m ? n.col : m) + 3;
+  int get _maxRow =>
+      widget.graph.nodes.fold(0, (m, n) => n.row > m ? n.row : m) + 3;
+
+  Offset _basePos(PipelineNode n) => Offset(
+        n.col * PipelineGrid.gridW + PipelineGrid.pad,
+        n.row * PipelineGrid.gridH + PipelineGrid.pad,
+      );
+
+  bool _isBeingDragged(PipelineNode n) {
+    if (_draggingSelection && _selectedIds.contains(n.id)) return true;
+    if (_draggingGroupId != null && n.group == _draggingGroupId) return true;
+    if (_draggingNodeId != null && n.id == _draggingNodeId) return true;
+    return false;
+  }
+
   Offset _folderPos(PipelineNode n) {
-    if (!n.isGrouped) return _pos(n);
-    final members = widget.graph.nodes.where((x) => x.group == n.group).toList();
-    if (members.isEmpty) return _pos(n);
-    return _pos(members.first);
+    final anchor = n.isGrouped
+        ? (widget.graph.nodes.where((x) => x.group == n.group).firstOrNull ?? n)
+        : n;
+    final p = _basePos(anchor);
+    if (_isBeingDragged(anchor) || _isBeingDragged(n)) {
+      return Offset(
+        max(16.0, p.dx + _dragPixelDelta.dx),
+        max(16.0, p.dy + _dragPixelDelta.dy),
+      );
+    }
+    return p;
   }
 
-  void _addNode() {
-    widget.graph.nodes.add(PipelineNode(label:'新节点',col:0,row:_maxRow));
-    widget.onChanged(); setState((){});
+  Rect _rect(PipelineNode n) {
+    final p = _folderPos(n);
+    return n.isGrouped
+        ? Rect.fromLTWH(p.dx, p.dy, PipelineGrid.nodeW, PipelineGrid.folderH)
+        : Rect.fromLTWH(p.dx, p.dy, PipelineGrid.nodeW, PipelineGrid.nodeH);
   }
 
-  void _removeNode(int i) {
-    final n=widget.graph.nodes[i];
-    widget.assignedSlots.removeAll(n.slotKeys);
-    widget.graph.edges.removeWhere((e)=>e.from==n.id||e.to==n.id);
-    widget.graph.nodes.removeAt(i);
-    widget.onChanged(); setState((){});
+  void _syncAssignedSlots() {
+    widget.assignedSlots
+      ..clear()
+      ..addAll(widget.graph.nodes.expand((n) => n.slotKeys));
   }
 
-  void _showNodeMenu(int i) {
-    if (widget.readOnly) {
-      final n = widget.graph.nodes[i];
-      _previewNode(n.label, n.prompt, n.slotKeys);
+  void _notifyGraphChanged() {
+    _syncAssignedSlots();
+    widget.onChanged();
+    if (mounted) setState(() {});
+  }
+
+  List<int> _groupIds() => widget.graph.nodes
+      .where((n) => n.isGrouped)
+      .map((n) => n.group)
+      .toSet()
+      .toList()
+    ..sort();
+
+  void _addNode({List<String>? initialSlotKeys, String? label}) {
+    final maxR = widget.graph.nodes.isEmpty
+        ? 0
+        : widget.graph.nodes.fold(0, (m, n) => max(m, n.row)) + 1;
+    final hasStart = widget.graph.nodes.any(
+      (n) => !n.isGrouped && n.slotKeys.isEmpty,
+    );
+    final node = PipelineNode(
+      label: label ?? '新节点',
+      col: hasStart ? 1 : 0,
+      row: maxR,
+      slotKeys: initialSlotKeys ?? [],
+    );
+    widget.graph.nodes.add(node);
+    _activeNodeId = node.id;
+    _activeGroupId = null;
+    _notifyGraphChanged();
+  }
+
+  void _removeNodeById(String id) {
+    final idx = widget.graph.nodes.indexWhere((n) => n.id == id);
+    if (idx < 0) return;
+    widget.graph.edges.removeWhere((e) => e.from == id || e.to == id);
+    widget.graph.nodes.removeAt(idx);
+    if (_activeNodeId == id) _activeNodeId = null;
+    if (_connectingFromNodeId == id) _connectingFromNodeId = null;
+    _notifyGraphChanged();
+  }
+
+  void _removeGroup(int gid) {
+    final ids = widget.graph.nodes
+        .where((n) => n.group == gid)
+        .map((n) => n.id)
+        .toSet();
+    widget.graph.edges
+        .removeWhere((e) => ids.contains(e.from) || ids.contains(e.to));
+    widget.graph.nodes.removeWhere((n) => n.group == gid);
+    widget.graph.groupPrompts.remove(gid);
+    if (_activeGroupId == gid) _activeGroupId = null;
+    if (_connectingFromNodeId != null && ids.contains(_connectingFromNodeId)) {
+      _connectingFromNodeId = null;
+    }
+    _notifyGraphChanged();
+  }
+
+  void _groupSelected() {
+    if (_selectedIds.length < 2) return;
+    final gid = widget.graph.nextGroupId();
+    for (final n in widget.graph.nodes) {
+      if (_selectedIds.contains(n.id)) {
+        n.group = gid;
+      }
+    }
+    _selectedIds.clear();
+    _selectMode = false;
+    _activeNodeId = null;
+    _activeGroupId = gid;
+    _notifyGraphChanged();
+  }
+
+  void _ungroup(int gid) {
+    final members = widget.graph.nodes.where((n) => n.group == gid).toList();
+    if (members.isEmpty) return;
+    final baseCol = members.first.col;
+    final baseRow = members.first.row;
+    for (var i = 0; i < members.length; i++) {
+      members[i].group = 0;
+      members[i].col = baseCol;
+      members[i].row = baseRow + i;
+    }
+    widget.graph.groupPrompts.remove(gid);
+    if (_activeGroupId == gid) _activeGroupId = null;
+    _notifyGraphChanged();
+  }
+
+  void _deleteSelected() {
+    final ids = Set<String>.from(_selectedIds);
+    widget.graph.edges
+        .removeWhere((e) => ids.contains(e.from) || ids.contains(e.to));
+    widget.graph.nodes.removeWhere((n) => ids.contains(n.id));
+    _selectedIds.clear();
+    _selectMode = false;
+    _activeNodeId = null;
+    _notifyGraphChanged();
+  }
+
+  void _autoLayout() {
+    widget.graph.autoLayout();
+    _notifyGraphChanged();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _fitToView());
+    showAppToast(context, '已按拓扑层级自动排布');
+  }
+
+  void _resetPipeline() {
+    widget.graph.nodes.clear();
+    widget.graph.edges.clear();
+    widget.graph.groupPrompts.clear();
+    final start = PipelineNode(label: '起点', col: 0, row: 0);
+    widget.graph.nodes.add(start);
+    for (int i = 0; i < widget.allSlots.length; i++) {
+      final slot = widget.allSlots[i];
+      widget.graph.nodes.add(
+        PipelineNode(
+          label: slot.label,
+          slotKeys: [slot.key],
+          col: 1,
+          row: i,
+        ),
+      );
+    }
+    _selectMode = false;
+    _selectedIds.clear();
+    _activeNodeId = null;
+    _activeGroupId = null;
+    _connectingFromNodeId = null;
+    _notifyGraphChanged();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _fitToView());
+  }
+
+  void _setZoom(double targetScale) {
+    final clamped = targetScale.clamp(0.45, 1.8);
+    final cur = _txCtrl.value;
+    final curScale = cur.getMaxScaleOnAxis().clamp(0.45, 1.8);
+    final ratio = clamped / curScale;
+    final cx = _viewportSize.width / 2;
+    final cy = _viewportSize.height / 2;
+    final tx = cx - (cx - cur.storage[12]) * ratio;
+    final ty = cy - (cy - cur.storage[13]) * ratio;
+    _txCtrl.value = Matrix4.translationValues(tx, ty, 0)
+      ..multiply(Matrix4.diagonal3Values(clamped, clamped, 1));
+  }
+
+  void _fitToView() {
+    if (widget.graph.nodes.isEmpty ||
+        _viewportSize.width <= 0 ||
+        _viewportSize.height <= 0) {
       return;
     }
-    final node = widget.graph.nodes[i];
-    showModalBottomSheet(
+    double minX = double.infinity;
+    double minY = double.infinity;
+    double maxX = double.negativeInfinity;
+    double maxY = double.negativeInfinity;
+
+    for (final n in widget.graph.nodes) {
+      final r = _rect(n);
+      minX = min(minX, r.left - 24);
+      minY = min(minY, r.top - 24);
+      maxX = max(maxX, r.right + 24);
+      maxY = max(maxY, r.bottom + 24);
+    }
+
+    final contentW = max(120.0, maxX - minX);
+    final contentH = max(120.0, maxY - minY);
+    final scaleX = (_viewportSize.width - 32) / contentW;
+    final scaleY = (_viewportSize.height - 80) / contentH;
+    final scale = min(scaleX, scaleY).clamp(0.5, 1.05);
+
+    final tx = (_viewportSize.width - contentW * scale) / 2 - minX * scale;
+    final ty = (_viewportSize.height - contentH * scale) / 2 - minY * scale;
+
+    _txCtrl.value = Matrix4.translationValues(tx, ty, 0)
+      ..multiply(Matrix4.diagonal3Values(scale, scale, 1));
+  }
+
+  void _onPortTap(String nodeId, {required bool isOutput}) {
+    if (widget.readOnly || _selectMode) return;
+
+    if (_connectingFromNodeId == null) {
+      if (isOutput) {
+        setState(() {
+          _connectingFromNodeId = nodeId;
+          _activeNodeId = null;
+          _activeGroupId = null;
+        });
+      }
+      return;
+    }
+
+    if (!isOutput) {
+      final fromId = _connectingFromNodeId!;
+      final toId = nodeId;
+      final nodeById = {for (final n in widget.graph.nodes) n.id: n};
+      final fromNode = nodeById[fromId];
+      final toNode = nodeById[toId];
+
+      if (fromNode == null || toNode == null || fromNode.unitKey == toNode.unitKey) {
+        setState(() => _connectingFromNodeId = null);
+        return;
+      }
+
+      // Check existing edge between the two execution units
+      final existingEdges = widget.graph.edges.where((e) {
+        final ef = nodeById[e.from];
+        final et = nodeById[e.to];
+        return ef?.unitKey == fromNode.unitKey && et?.unitKey == toNode.unitKey;
+      }).toList();
+
+      if (existingEdges.isNotEmpty) {
+        widget.graph.edges.removeWhere((e) => existingEdges.contains(e));
+        _connectingFromNodeId = null;
+        _notifyGraphChanged();
+        showAppToast(context, '已断开连线');
+        return;
+      }
+
+      if (widget.graph.wouldCreateCycle(fromId, toId)) {
+        setState(() => _connectingFromNodeId = null);
+        showAppToast(context, '不能形成循环连线');
+        return;
+      }
+
+      widget.graph.edges.add(PipelineEdge(from: fromId, to: toId));
+      _connectingFromNodeId = null;
+      _notifyGraphChanged();
+    } else {
+      // Tapping another output port switches source, tapping same cancels
+      setState(() {
+        _connectingFromNodeId =
+            _connectingFromNodeId == nodeId ? null : nodeId;
+      });
+    }
+  }
+
+  void _onStartDragNode(PipelineNode node) {
+    if (widget.readOnly) return;
+    setState(() {
+      _dragPixelDelta = Offset.zero;
+      if (_selectMode && _selectedIds.contains(node.id)) {
+        _draggingSelection = true;
+        _draggingNodeId = null;
+        _draggingGroupId = null;
+      } else {
+        _draggingSelection = false;
+        _draggingNodeId = node.id;
+        _draggingGroupId = null;
+      }
+    });
+  }
+
+  void _onStartDragGroup(int gid) {
+    if (widget.readOnly) return;
+    setState(() {
+      _dragPixelDelta = Offset.zero;
+      _draggingSelection = false;
+      _draggingNodeId = null;
+      _draggingGroupId = gid;
+    });
+  }
+
+  void _onUpdateDrag(DragUpdateDetails d) {
+    if (widget.readOnly) return;
+    final scale = _txCtrl.value.getMaxScaleOnAxis().clamp(0.45, 2.0);
+    setState(() {
+      _dragPixelDelta += Offset(d.delta.dx / scale, d.delta.dy / scale);
+    });
+  }
+
+  void _onEndDrag() {
+    if (widget.readOnly) return;
+    final delta = _dragPixelDelta;
+    final moved = delta.distance > 4.0;
+    if (moved) {
+      final targets = <PipelineNode>[];
+      if (_draggingSelection) {
+        targets.addAll(
+          widget.graph.nodes.where((n) => _selectedIds.contains(n.id)),
+        );
+      } else if (_draggingGroupId != null) {
+        targets.addAll(
+          widget.graph.nodes.where((n) => n.group == _draggingGroupId),
+        );
+      } else if (_draggingNodeId != null) {
+        final hit = widget.graph.nodes
+            .where((n) => n.id == _draggingNodeId)
+            .firstOrNull;
+        if (hit != null) targets.add(hit);
+      }
+
+      if (targets.isNotEmpty) {
+        if (_draggingGroupId != null) {
+          final anchor = targets.first;
+          final px = _basePos(anchor) + delta;
+          final newCol = max(0, ((px.dx - PipelineGrid.pad) / PipelineGrid.gridW).round());
+          final newRow = max(0, ((px.dy - PipelineGrid.pad) / PipelineGrid.gridH).round());
+          for (final n in targets) {
+            n.col = newCol;
+            n.row = newRow;
+          }
+        } else {
+          for (final n in targets) {
+            final px = _basePos(n) + delta;
+            n.col = max(0, ((px.dx - PipelineGrid.pad) / PipelineGrid.gridW).round());
+            n.row = max(0, ((px.dy - PipelineGrid.pad) / PipelineGrid.gridH).round());
+          }
+        }
+      }
+    }
+
+    _draggingNodeId = null;
+    _draggingGroupId = null;
+    _draggingSelection = false;
+    _dragPixelDelta = Offset.zero;
+    if (moved) {
+      _notifyGraphChanged();
+    } else {
+      setState(() {});
+    }
+  }
+
+  void _previewReadOnly(String title, String prompt, List<String> keys) {
+    final slotLabels = keys
+        .map(
+          (k) =>
+              widget.allSlots.where((s) => s.key == k).firstOrNull?.label ?? k,
+        )
+        .join('、');
+    showDialog<void>(
       context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Text(node.label,
-                  style: const TextStyle(
-                      fontSize: 16, fontWeight: FontWeight.bold)),
-            ),
-            ListTile(
-              leading: const Icon(Icons.edit),
-              title: const Text('编辑'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _editNode(i);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.open_with),
-              title: const Text('移动位置'),
-              onTap: () {
-                Navigator.pop(ctx);
-                setState(() => _movingIdx = i);
-                showAppToast(context, '使用下方方向键移动节点');
-              },
-            ),
-            if(node.isGrouped)
-              ListTile(
-                leading: const Icon(Icons.group_remove, color: Colors.purple),
-                title: const Text('取消成组', style: TextStyle(color: Colors.purple)),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  _ungroup(node.group);
-                },
-              ),
-            ListTile(
-              leading: const Icon(Icons.delete, color: Colors.red),
-              title: const Text('删除', style: TextStyle(color: Colors.red)),
-              onTap: () {
-                Navigator.pop(ctx);
-                _removeNode(i);
-              },
-            ),
-          ],
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: SingleChildScrollView(
+          child: SelectableText([
+            if (slotLabels.isNotEmpty) '包含字段：$slotLabels',
+            if (prompt.isNotEmpty) '节点提示词：\n$prompt',
+          ].join('\n\n')),
         ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('关闭'),
+          ),
+        ],
       ),
     );
   }
 
-  Future<void> _editNode(int i) async {
-    final node=widget.graph.nodes[i];
-    final lc=TextEditingController(text:node.label);
-    final pc=TextEditingController(text:node.prompt);
-    final sel=Set<String>.from(node.slotKeys);
+  Future<void> _editNode(PipelineNode node) async {
+    if (widget.readOnly) {
+      _previewReadOnly(node.label, node.prompt, node.slotKeys);
+      return;
+    }
+    final lc = TextEditingController(text: node.label);
+    final pc = TextEditingController(text: node.prompt);
+    final sel = Set<String>.from(node.slotKeys);
+    final assignedElsewhere = <String>{
+      for (final other in widget.graph.nodes)
+        if (other.id != node.id) ...other.slotKeys,
+    };
+
     try {
-      await showAppSheet(context:context, builder:(ctx)=>StatefulBuilder(builder:(ctx,ss)=>Padding(
-        padding: const EdgeInsets.all(16),
-        child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-          Text('编辑节点',style:Theme.of(context).textTheme.titleLarge),const SizedBox(height:12),
-          TextField(controller:lc,decoration:const InputDecoration(labelText:'标签',border:OutlineInputBorder(),isDense:true)),
-          const SizedBox(height:8),
-          Text('字段',style:TextStyle(fontSize:13,color:Colors.grey[600])),
-          ...widget.allSlots.where((s)=>sel.contains(s.key)||!widget.assignedSlots.contains(s.key)||node.slotKeys.contains(s.key)).map((slot)=>
-            CheckboxListTile(dense:true,title:Text(slot.label,style:const TextStyle(fontSize:13)),value:sel.contains(slot.key),
-              onChanged:(v){ss((){
-                if(v==true){sel.add(slot.key);}
-                else{sel.remove(slot.key);}
-              });},
-            )),
-          const SizedBox(height:8),
-          TextField(controller:pc,maxLines:3,decoration:const InputDecoration(
-            labelText:'节点提示词（可选）',border:OutlineInputBorder(),
-            hintText:'如：用规范用语，列出可选项',
-          )),
-          const SizedBox(height:12),
-          FilledButton(onPressed:(){
-            widget.assignedSlots.removeAll(node.slotKeys);
-            widget.assignedSlots.addAll(sel);
-            node.label=lc.text.trim();
-            node.prompt=pc.text.trim();
-            node.slotKeys=sel.toList();
-            widget.onChanged();
-            setState((){});
-            Navigator.pop(ctx);
-          },child:const Text('保存')),
-        ])),
-      )));
+      await showAppSheet<void>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setSheet) {
+            final cs = Theme.of(ctx).colorScheme;
+            final availableSlots = widget.allSlots
+                .where(
+                  (s) => sel.contains(s.key) || !assignedElsewhere.contains(s.key),
+                )
+                .toList();
+            return ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(ctx).height * 0.78,
+              ),
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  8,
+                  16,
+                  16 + MediaQuery.viewInsetsOf(ctx).bottom,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        const Text(
+                          '编辑节点',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const Spacer(),
+                        IconButton(
+                          icon: const Icon(Icons.close, size: 20),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => Navigator.pop(ctx),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            TextField(
+                              controller: lc,
+                              decoration: const InputDecoration(
+                                labelText: '节点名称',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              '包含字段（已选 ${sel.length}）',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            if (availableSlots.isEmpty)
+                              Text(
+                                '所有字段均已分配到其他节点',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: cs.onSurfaceVariant,
+                                ),
+                              )
+                            else
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: [
+                                  for (final slot in availableSlots)
+                                    FilterChip(
+                                      label: Text(
+                                        slot.label,
+                                        style: const TextStyle(fontSize: 12.5),
+                                      ),
+                                      selected: sel.contains(slot.key),
+                                      visualDensity: VisualDensity.compact,
+                                      onSelected: (v) {
+                                        setSheet(() {
+                                          if (v) {
+                                            sel.add(slot.key);
+                                          } else {
+                                            sel.remove(slot.key);
+                                          }
+                                        });
+                                      },
+                                    ),
+                                ],
+                              ),
+                            const SizedBox(height: 14),
+                            TextField(
+                              controller: pc,
+                              maxLines: 3,
+                              decoration: const InputDecoration(
+                                labelText: '节点提示词（可选）',
+                                hintText: '针对本阶段生成的额外说明…',
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    FilledButton(
+                      onPressed: () {
+                        node.label =
+                            lc.text.trim().isEmpty ? '节点' : lc.text.trim();
+                        node.prompt = pc.text.trim();
+                        node.slotKeys = sel.toList();
+                        _notifyGraphChanged();
+                        Navigator.pop(ctx);
+                      },
+                      child: const Text('保存节点'),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      );
     } finally {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         lc.dispose();
@@ -192,619 +629,1384 @@ class _PipelineGridState extends State<PipelineGrid> {
     }
   }
 
-  void _onPort(int i, bool out) {
-    if (widget.readOnly) return;
-    if (_selectMode) return; // mask node ops during selection
-    if(_connectingFromIdx<0){
-      if(out) setState(()=>_connectingFromIdx=i);
-    } else {
-      if(!out){
-        final f=widget.graph.nodes[_connectingFromIdx].id, t=widget.graph.nodes[i].id;
-        final ex=widget.graph.edges.any((e)=>e.from==f&&e.to==t);
-        ex?widget.graph.edges.removeWhere((e)=>e.from==f&&e.to==t):widget.graph.edges.add(PipelineEdge(from:f,to:t));
-        widget.onChanged();
-      }
-      setState(()=>_connectingFromIdx=-1);
+  Future<void> _editGroupPrompt(int gid) async {
+    final members = widget.graph.nodes.where((n) => n.group == gid).toList();
+    if (widget.readOnly) {
+      _previewReadOnly(
+        members.map((n) => n.label).join('、'),
+        [
+          widget.graph.groupPrompts[gid] ?? '',
+          ...members.map((n) => n.prompt),
+        ].where((s) => s.isNotEmpty).join('\n'),
+        members.expand((n) => n.slotKeys).toList(),
+      );
+      return;
+    }
+
+    final pc = TextEditingController(
+      text: widget.graph.groupPrompts[gid] ?? '',
+    );
+    try {
+      await showAppSheet<void>(
+        context: context,
+        builder: (ctx) => Padding(
+          padding: EdgeInsets.fromLTRB(
+            16,
+            8,
+            16,
+            16 + MediaQuery.viewInsetsOf(ctx).bottom,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                '分组 (${members.length} 个节点)',
+                style:
+                    const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  for (final m in members)
+                    Chip(
+                      label: Text(m.label, style: const TextStyle(fontSize: 12)),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: pc,
+                maxLines: 4,
+                decoration: const InputDecoration(
+                  labelText: '分组共享提示词（可选）',
+                  hintText: '整个分组共享的生成要求…',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              FilledButton(
+                onPressed: () {
+                  final text = pc.text.trim();
+                  if (text.isEmpty) {
+                    widget.graph.groupPrompts.remove(gid);
+                  } else {
+                    widget.graph.groupPrompts[gid] = text;
+                  }
+                  _notifyGraphChanged();
+                  Navigator.pop(ctx);
+                },
+                child: const Text('保存分组设置'),
+              ),
+            ],
+          ),
+        ),
+      );
+    } finally {
+      WidgetsBinding.instance.addPostFrameCallback((_) => pc.dispose());
     }
   }
 
-  /// Folder port: uses the group's first member as the edge endpoint.
-  void _onFolderPort(int gid, bool out) {
-    if (widget.readOnly) return;
-    if (_selectMode) return;
-    final memberIdx = widget.graph.nodes.indexWhere((n) => n.group == gid);
-    if (memberIdx < 0) return;
-
-    if (_connectingFromIdx < 0) {
-      if (out) setState(() => _connectingFromIdx = memberIdx);
-    } else {
-      if (!out && memberIdx != _connectingFromIdx) {
-        final f = widget.graph.nodes[_connectingFromIdx].id;
-        final t = widget.graph.nodes[memberIdx].id;
-        final ex = widget.graph.edges.any((e) => e.from == f && e.to == t);
-        ex
-            ? widget.graph.edges.removeWhere((e) => e.from == f && e.to == t)
-            : widget.graph.edges.add(PipelineEdge(from: f, to: t));
-        widget.onChanged();
-      }
-      setState(() => _connectingFromIdx = -1);
-    }
+  void _openUnassignedSheet(List<TemplateSlot> unassigned) {
+    if (unassigned.isEmpty || widget.readOnly) return;
+    showAppSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                '未分配字段 (${unassigned.length})',
+                style:
+                    const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final s in unassigned)
+                    Chip(
+                      label: Text(s.label, style: const TextStyle(fontSize: 12)),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              FilledButton.icon(
+                icon: const Icon(Icons.add_box_outlined, size: 18),
+                label: const Text('合并放入一个新节点'),
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  _addNode(
+                    label: unassigned.length == 1
+                        ? unassigned.first.label
+                        : '${unassigned.first.label}等${unassigned.length}项',
+                    initialSlotKeys: unassigned.map((s) => s.key).toList(),
+                  );
+                },
+              ),
+              if (unassigned.length > 1) ...[
+                const SizedBox(height: 8),
+                OutlinedButton(
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    for (final s in unassigned) {
+                      _addNode(label: s.label, initialSlotKeys: [s.key]);
+                    }
+                  },
+                  child: const Text('逐个创建独立节点'),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final topoSteps = widget.graph.computeTopologicalSteps(widget.allSlots);
+    final stepByUnit = {for (final s in topoSteps) s.unitKey: s.stepIndex};
+    final slotLabelByKey = {for (final s in widget.allSlots) s.key: s.label};
+    final unassigned = widget.graph.unassignedSlots(widget.allSlots);
+
     if (widget.graph.nodes.isEmpty) {
-      return Center(child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
-        Text('暂无节点',style:TextStyle(color:Colors.grey[400],fontSize:16)),
-        const SizedBox(height:12),
-        if (!widget.readOnly) OutlinedButton.icon(icon:const Icon(Icons.add,size:16),label:const Text('添加节点'),onPressed:_addNode),
-      ]));
-    }
-
-    final cw=max(600.0,_maxCol*PipelineGrid.gridW+200.0);
-    final ch=max(400.0,_maxRow*PipelineGrid.gridH+200.0);
-
-    return Column(children:[
-      // Toolbar
-      if (!widget.readOnly) SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal:8,vertical:4),
-        child: Row(children:[
-          _toolbarBtn(_selectMode?Icons.close:Icons.checklist, _selectMode?'退出多选':'多选节点',
-            ()=>setState((){_selectMode=!_selectMode;_selectedIds.clear();})),
-          const SizedBox(width:8),
-          _toolbarBtn(Icons.add, '新增节点', _addNode),
-          const SizedBox(width:8),
-          if(_selectMode)...[
-            _toolbarBtn(Icons.group, '成组(${_selectedIds.length})', _selectedIds.length>=2?_groupSelected:null),
-            const SizedBox(width:8),
-            _toolbarBtn(Icons.open_with, '移动(${_selectedIds.length})', _selectedIds.isNotEmpty?()=>setState(()=>_multiMove=!_multiMove):null),
-            const SizedBox(width:8),
-            _toolbarBtn(Icons.delete, '删除(${_selectedIds.length})', _selectedIds.isNotEmpty?_deleteSelected:null),
-          ],
-          if(!_selectMode)...[
-            const SizedBox(width:8),
-            _toolbarBtn(Icons.restart_alt, '还原初始', _resetPipeline),
-          ],
-          const SizedBox(width:12),
-          Text('${widget.graph.nodes.length}节点 · ${widget.graph.edges.length}连线',style:TextStyle(fontSize:11,color:Colors.grey[500])),
-        ]),
-      ),
-      Expanded(child:Stack(children:[
-        SingleChildScrollView(scrollDirection:Axis.horizontal,
-          child:SingleChildScrollView(scrollDirection:Axis.vertical,
-            child:SizedBox(width:cw,height:ch,
-              child:Stack(children:[
-                // Standalone nodes
-                for(int i=0;i<widget.graph.nodes.length;i++)
-                  if(!widget.graph.nodes[i].isGrouped)
-                    Positioned(left:_pos(widget.graph.nodes[i]).dx-PipelineGrid.portHitPad,top:_pos(widget.graph.nodes[i]).dy,
-                      child:_NodeCard(node:widget.graph.nodes[i],connecting:_connectingFromIdx==i,moving:_movingIdx==i,
-                        selected:_selectMode&&_selectedIds.contains(widget.graph.nodes[i].id),
-                        onTap:()=>_selectMode
-                          ?setState(()=>_selectedIds.contains(widget.graph.nodes[i].id)
-                              ?_selectedIds.remove(widget.graph.nodes[i].id)
-                              :_selectedIds.add(widget.graph.nodes[i].id))
-                          :_showNodeMenu(i),
-                         onDrag:(dx,dy){if (widget.readOnly) return;setState((){widget.graph.nodes[i].col=max(0,widget.graph.nodes[i].col+dx);widget.graph.nodes[i].row=max(0,widget.graph.nodes[i].row+dy);});widget.onChanged();},
-                        onOut:()=>_onPort(i,true),onIn:()=>_onPort(i,false),
-                        onLongPress:()=>_selectMode?setState((){_selectedIds.add(widget.graph.nodes[i].id);_showNodeMenu(i);}):_showNodeMenu(i),
-                      )),
-                // Folder cards for groups
-                for(final gid in _groupIds())
-                  Positioned(left:_folderPos(widget.graph.nodes.firstWhere((n)=>n.group==gid)).dx-PipelineGrid.portHitPad,
-                    top:_folderPos(widget.graph.nodes.firstWhere((n)=>n.group==gid)).dy,
-                    child:_FolderCard(
-                      members:widget.graph.nodes.where((n)=>n.group==gid).toList(),
-                      connecting:_connectingFromIdx>=0&&_connectingFromIdx<widget.graph.nodes.length&&widget.graph.nodes[_connectingFromIdx].group==gid,
-                      onTap:()=>_showFolderMenu(gid),
-                      onIn:()=>_onFolderPort(gid,false),
-                      onOut:()=>_onFolderPort(gid,true),
-                    )),
-                // Edges on top of everything (IgnorePointer → never blocks taps)
-                IgnorePointer(
-                  child: CustomPaint(size:Size(cw,ch),painter:_EdgePainter(graph:widget.graph,nodes:widget.graph.nodes,posFn:_folderPos,rectFn:_rect)),
-                ),
-              ]),
-            ))),
-        // Floating move controls when moving a node, group, or multi-selection
-        if((_movingIdx>=0 && _movingIdx<widget.graph.nodes.length) || (_movingGroup>=0 && _groupIds().contains(_movingGroup)) || _multiMove)
-          Positioned(
-            left:0,right:0,bottom:80,
-            child:Center(child:Container(
-              padding:const EdgeInsets.symmetric(horizontal:12,vertical:8),
-              decoration:BoxDecoration(
-                color:Theme.of(context).colorScheme.surface.withValues(alpha:0.95),
-                borderRadius:BorderRadius.circular(10),
-                boxShadow:[BoxShadow(color:Colors.black.withValues(alpha:0.15),blurRadius:8)],
-                border:Border.all(color:Colors.orange.withValues(alpha:0.4)),
-              ),
-              child:Column(mainAxisSize:MainAxisSize.min,children:[
-                Text('移动：${_moveTargetLabel()}',style:TextStyle(fontSize:12,color:Colors.orange[800],fontWeight:FontWeight.w600)),
-                const SizedBox(height:6),
-                Row(mainAxisSize:MainAxisSize.min,children:[
-                  _dirBtn(Icons.keyboard_arrow_left,()=>_doMove(-1,0)),
-                  const SizedBox(width:4),
-                  Column(mainAxisSize:MainAxisSize.min,children:[
-                    _dirBtn(Icons.keyboard_arrow_up,()=>_doMove(0,-1)),
-                    const SizedBox(height:4),
-                    _dirBtn(Icons.keyboard_arrow_down,()=>_doMove(0,1)),
-                  ]),
-                  const SizedBox(width:4),
-                  _dirBtn(Icons.keyboard_arrow_right,()=>_doMove(1,0)),
-                  const SizedBox(width:12),
-                  _dirBtn(Icons.check,()=>setState((){_movingIdx=-1;_movingGroup=-1;_multiMove=false;}),green:true),
-                ]),
-              ]),
-            )),
-          ),
-      ])),
-    ]);
-  }
-
-  Widget _toolbarBtn(IconData ic,String label,VoidCallback? cb)=>OutlinedButton.icon(
-    onPressed:cb,icon:Icon(ic,size:16),label:Text(label,style:const TextStyle(fontSize:12)),
-    style:OutlinedButton.styleFrom(visualDensity:VisualDensity.compact,padding:const EdgeInsets.symmetric(horizontal:8,vertical:4)),
-  );
-
-  void _move(int dc,int dr) {
-    final n=widget.graph.nodes[_movingIdx];
-    n.col=max(0,n.col+dc);
-    n.row=max(0,n.row+dr);
-    widget.onChanged();
-    setState((){});
-  }
-
-  String _moveTargetLabel() {
-    if (_multiMove) {
-      return '多选(${_selectedIds.length})';
-    }
-    if (_movingIdx >= 0 && _movingIdx < widget.graph.nodes.length) {
-      return widget.graph.nodes[_movingIdx].label;
-    }
-    if (_movingGroup >= 0) {
-      final members = widget.graph.nodes.where((n) => n.group == _movingGroup).toList();
-      return '分组(${members.length})';
-    }
-    return '';
-  }
-
-  void _doMove(int dc, int dr) {
-    if (_multiMove) {
-      _moveSelected(dc, dr);
-    } else if (_movingIdx >= 0 && _movingIdx < widget.graph.nodes.length) {
-      _move(dc, dr);
-    } else if (_movingGroup >= 0) {
-      _moveGroup(_movingGroup, dc, dr);
-    }
-  }
-
-  void _groupSelected() {
-    if (_selectedIds.length < 2) return;
-    final gid = _nextGroup++;
-    for (final n in widget.graph.nodes) {
-      if (_selectedIds.contains(n.id)) {
-        n.group = gid;
-      }
-    }
-    _selectedIds.clear();
-    _selectMode = false;
-    widget.onChanged();
-    setState((){});
-  }
-
-  void _deleteSelected() {
-    for (final n in List.of(widget.graph.nodes)) {
-      if (_selectedIds.contains(n.id)) {
-        widget.assignedSlots.removeAll(n.slotKeys);
-        widget.graph.edges.removeWhere((e) => e.from == n.id || e.to == n.id);
-        widget.graph.nodes.remove(n);
-      }
-    }
-    _selectedIds.clear();
-    _selectMode = false;
-    widget.onChanged();
-    setState((){});
-  }
-
-  void _moveSelected(int dc, int dr) {
-    for (final n in widget.graph.nodes) {
-      if (_selectedIds.contains(n.id)) {
-        n.col = max(0, n.col + dc);
-        n.row = max(0, n.row + dr);
-      }
-    }
-    widget.onChanged();
-    setState((){});
-  }
-
-  void _resetPipeline() {
-    widget.graph.nodes.clear();
-    widget.graph.edges.clear();
-    widget.assignedSlots.clear();
-    widget.graph.nodes.add(PipelineNode(
-      label: '起点', col: 0, row: 0,
-    ));
-    for (int i = 0; i < widget.allSlots.length; i++) {
-      final slot = widget.allSlots[i];
-      widget.graph.nodes.add(PipelineNode(
-        label: slot.label, slotKeys: [slot.key], col: 1, row: i,
-      ));
-      widget.assignedSlots.add(slot.key);
-    }
-    _selectMode = false;
-    _selectedIds.clear();
-    _multiMove = false;
-    _movingIdx = -1;
-    _movingGroup = -1;
-    widget.onChanged();
-    setState((){});
-  }
-
-  void _ungroup(int gid) {
-    for (final n in widget.graph.nodes) {
-      if (n.group == gid) n.group = 0;
-    }
-    widget.onChanged();
-    setState((){});
-  }
-
-  List<int> _groupIds() =>
-      widget.graph.nodes.where((n) => n.isGrouped).map((n) => n.group).toSet().toList();
-
-  void _moveGroup(int gid, int dc, int dr) {
-    for (final n in widget.graph.nodes) {
-      if (n.group == gid) {
-        n.col = max(0, n.col + dc);
-        n.row = max(0, n.row + dr);
-      }
-    }
-    widget.onChanged();
-    setState((){});
-  }
-
-  void _showFolderMenu(int gid) {
-    if (widget.readOnly) {
-      final members = widget.graph.nodes.where((n) => n.group == gid);
-      _previewNode(members.map((n) => n.label).join('、'),
-        [widget.graph.groupPrompts[gid] ?? '', ...members.map((n) => n.prompt)].where((s) => s.isNotEmpty).join('\n'),
-        members.expand((n) => n.slotKeys).toList());
-      return;
-    }
-    final members = widget.graph.nodes.where((n) => n.group == gid).toList();
-    showModalBottomSheet(
-      context: context,
-      builder: (ctx) => SafeArea(
+      return Center(
         child: Column(
-          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Text('分组 (${members.length}个节点)',
-                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            Icon(
+              Icons.account_tree_outlined,
+              size: 48,
+              color: cs.onSurfaceVariant.withValues(alpha: 0.5),
             ),
-            ...members.map((m) => Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 24),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text('• ${m.label}',
-                        style: TextStyle(fontSize: 13, color: Colors.grey[700])),
+            const SizedBox(height: 10),
+            Text(
+              '暂无节点',
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w500,
+                color: cs.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '默认单阶段解析（全部字段一次生成）',
+              style: TextStyle(
+                fontSize: 12.5,
+                color: cs.onSurfaceVariant.withValues(alpha: 0.75),
+              ),
+            ),
+            if (!widget.readOnly) ...[
+              const SizedBox(height: 16),
+              Wrap(
+                spacing: 10,
+                children: [
+                  FilledButton.icon(
+                    icon: const Icon(Icons.auto_awesome_mosaic_outlined, size: 18),
+                    label: const Text('初始化节点画布'),
+                    onPressed: _resetPipeline,
                   ),
-                )),
-            const SizedBox(height: 12),
-            ListTile(
-              leading: const Icon(Icons.edit_note),
-              title: const Text('分组提示词'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _editGroupPrompt(gid);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.open_with),
-              title: const Text('移动位置'),
-              onTap: () {
-                Navigator.pop(ctx);
-                setState(() => _movingGroup = gid);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.group_remove, color: Colors.purple),
-              title: const Text('取消成组', style: TextStyle(color: Colors.purple)),
-              onTap: () {
-                Navigator.pop(ctx);
-                _ungroup(gid);
-              },
-            ),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
-    );
-  }
-
-  void _editGroupPrompt(int gid) {
-    final pc = TextEditingController(
-        text: widget.graph.groupPrompts[gid] ?? '');
-    showAppSheet(
-      context: context,
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text('分组提示词', style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 12),
-            TextField(
-              controller: pc,
-              maxLines: 5,
-              decoration: const InputDecoration(
-                border: OutlineInputBorder(),
-                hintText: '整个分组共享的提示词，如：请按要求分点列出',
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('新增空白节点'),
+                    onPressed: () => _addNode(),
+                  ),
+                ],
               ),
-            ),
-            const SizedBox(height: 12),
-            FilledButton(
-              onPressed: () {
-                final text = pc.text.trim();
-                if (text.isEmpty) {
-                  widget.graph.groupPrompts.remove(gid);
-                } else {
-                  widget.graph.groupPrompts[gid] = text;
-                }
-                widget.onChanged();
-                setState(() {});
-                Navigator.pop(ctx);
-              },
-              child: const Text('保存'),
-            ),
-            const SizedBox(height: 8),
+            ],
           ],
         ),
-      ),
-    );
-  }
+      );
+    }
 
-  Widget _dirBtn(IconData ic,VoidCallback cb,{bool green=false})=>InkWell(
-    onTap:cb,borderRadius:BorderRadius.circular(8),
-    child:Container(
-      width:36,height:36,
-      decoration:BoxDecoration(
-        color:green?Colors.green.withValues(alpha:0.15):Colors.orange.withValues(alpha:0.1),
-        borderRadius:BorderRadius.circular(8),
-        border:Border.all(color:green?Colors.green:Colors.orange,width:1.5),
-      ),
-      child:Icon(ic,size:20,color:green?Colors.green[700]:Colors.orange[700]),
-    ),
-  );
-}
-
-class _NodeCard extends StatefulWidget {
-  final PipelineNode node;final bool connecting;final bool moving;final bool selected;
-  final VoidCallback onTap,onOut,onIn,onLongPress;
-  final void Function(int,int) onDrag;
-  const _NodeCard({required this.node,required this.connecting,required this.moving,required this.selected,required this.onTap,required this.onLongPress,required this.onDrag,required this.onOut,required this.onIn});
-  @override State<_NodeCard> createState()=>_NodeCardState();
-}
-
-class _NodeCardState extends State<_NodeCard> {
-  @override Widget build(BuildContext context) {
-    final co=widget.connecting;
-    final mv=widget.moving;
-    final sel=widget.selected;
-    final grp=widget.node.isGrouped;
-    final portHit = PipelineGrid.portHitSize;
-    final portPad = PipelineGrid.portHitPad;
+    final cw = max(720.0, _maxCol * PipelineGrid.gridW + 240.0);
+    final ch = max(520.0, _maxRow * PipelineGrid.gridH + 240.0);
+    final nodeById = {for (final n in widget.graph.nodes) n.id: n};
+    final connectingUnitKey = _connectingFromNodeId != null
+        ? nodeById[_connectingFromNodeId]?.unitKey
+        : null;
 
     return Column(
-      mainAxisSize: MainAxisSize.min,
       children: [
-        // Include port hit areas inside the card's layout box so the outer half
-        // of each port receives pointer events (Clip.none only affects painting).
-        SizedBox(
-          width: PipelineGrid.nodeW + portHit,
-          height: PipelineGrid.nodeH,
-          child: Stack(children: [
-            Positioned(
-              left: portPad,
-              right: portPad,
-              top: 0,
-              bottom: 0,
-              child: GestureDetector(
-              behavior:HitTestBehavior.opaque,
-              onTap:widget.onTap,
-              onLongPress:widget.onLongPress,
-              child:Container(decoration:BoxDecoration(
-              color:sel?Colors.green.withValues(alpha:0.12):(mv?Colors.orange.withValues(alpha:0.08):(co?Colors.blue.withValues(alpha:0.05):(grp?Colors.purple.withValues(alpha:0.06):Theme.of(context).colorScheme.surface))),
-              borderRadius:BorderRadius.circular(6),
-              border:Border.all(color:sel?Colors.green:(mv?Colors.orange:(co?Colors.blue:(grp?Colors.purple.withValues(alpha:0.5):Theme.of(context).colorScheme.outline.withValues(alpha:0.2)))),width:mv||sel?2:1),
-              boxShadow:[BoxShadow(color:Colors.black.withValues(alpha:0.04),blurRadius:3)]),
-              child:Center(child:Column(mainAxisSize:MainAxisSize.min,children:[
-                Text(widget.node.label,maxLines:1,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w600,fontSize:11)),
-                if(widget.node.slotKeys.isNotEmpty)
-                  Text('${widget.node.slotKeys.length}字段',style:TextStyle(fontSize:9,color:Colors.grey[500])),
-              ]))))),
-            // Input port — full hit box inside layout bounds
-            Positioned(left:0,top:0,bottom:0,width:portHit,
-              child:GestureDetector(
-                behavior:HitTestBehavior.opaque,
-                onTap:widget.onIn,
-                child:Center(child:_port(false)),
-              )),
-            // Output port
-            Positioned(right:0,top:0,bottom:0,width:portHit,
-              child:GestureDetector(
-                behavior:HitTestBehavior.opaque,
-                onTap:widget.onOut,
-                child:Center(child:_port(co)),
-              )),
-            if(sel)
-              Positioned(left:portPad+2,top:2,child:Icon(Icons.check_circle,size:14,color:Colors.green)),
-            if(grp&&!sel)
-              Positioned(left:portPad+2,top:2,child:Icon(Icons.group,size:12,color:Colors.purple)),
-          ]),
+        // Top compact toolbar
+        if (!widget.readOnly)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: cs.surfaceContainerLow,
+              border: Border(
+                bottom: BorderSide(
+                  color: cs.outlineVariant.withValues(alpha: 0.45),
+                ),
+              ),
+            ),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  _toolChip(
+                    cs,
+                    icon: Icons.add,
+                    label: '新增节点',
+                    onTap: () => _addNode(),
+                  ),
+                  const SizedBox(width: 6),
+                  _toolChip(
+                    cs,
+                    icon: _selectMode ? Icons.close : Icons.checklist_rounded,
+                    label: _selectMode ? '退出多选' : '多选成组',
+                    active: _selectMode,
+                    onTap: () => setState(() {
+                      _selectMode = !_selectMode;
+                      _selectedIds.clear();
+                      _connectingFromNodeId = null;
+                      _activeNodeId = null;
+                      _activeGroupId = null;
+                    }),
+                  ),
+                  if (_selectMode) ...[
+                    const SizedBox(width: 6),
+                    _toolChip(
+                      cs,
+                      icon: Icons.folder_outlined,
+                      label: '成组(${_selectedIds.length})',
+                      onTap: _selectedIds.length >= 2 ? _groupSelected : null,
+                    ),
+                    const SizedBox(width: 6),
+                    _toolChip(
+                      cs,
+                      icon: Icons.delete_outline,
+                      label: '删除(${_selectedIds.length})',
+                      danger: true,
+                      onTap: _selectedIds.isNotEmpty ? _deleteSelected : null,
+                    ),
+                  ] else ...[
+                    const SizedBox(width: 6),
+                    _toolChip(
+                      cs,
+                      icon: Icons.auto_fix_high_rounded,
+                      label: '自动排布',
+                      onTap: _autoLayout,
+                    ),
+                    if (unassigned.isNotEmpty) ...[
+                      const SizedBox(width: 6),
+                      _toolChip(
+                        cs,
+                        icon: Icons.warning_amber_rounded,
+                        label: '未分配 (${unassigned.length})',
+                        warning: true,
+                        onTap: () => _openUnassignedSheet(unassigned),
+                      ),
+                    ],
+                    const SizedBox(width: 6),
+                    _toolChip(
+                      cs,
+                      icon: Icons.restart_alt_rounded,
+                      label: '还原初始',
+                      onTap: _resetPipeline,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+
+        // Interactive ComfyUI Canvas
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              _viewportSize = Size(constraints.maxWidth, constraints.maxHeight);
+              return Stack(
+                children: [
+                  GestureDetector(
+                    behavior: HitTestBehavior.translucent,
+                    onTap: () {
+                      if (_connectingFromNodeId != null ||
+                          _activeNodeId != null ||
+                          _activeGroupId != null) {
+                        setState(() {
+                          _connectingFromNodeId = null;
+                          _activeNodeId = null;
+                          _activeGroupId = null;
+                        });
+                      }
+                    },
+                    child: InteractiveViewer(
+                      transformationController: _txCtrl,
+                      constrained: false,
+                      minScale: 0.45,
+                      maxScale: 1.8,
+                      boundaryMargin: const EdgeInsets.all(240),
+                      child: SizedBox(
+                        width: cw,
+                        height: ch,
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            // Dot-grid background
+                            Positioned.fill(
+                              child: IgnorePointer(
+                                child: CustomPaint(
+                                  painter: _DotGridPainter(
+                                    color: cs.outlineVariant.withValues(
+                                      alpha: 0.42,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            // Bezier wires behind port hit areas (never block taps)
+                            Positioned.fill(
+                              child: IgnorePointer(
+                                child: CustomPaint(
+                                  painter: _EdgePainter(
+                                    graph: widget.graph,
+                                    nodes: widget.graph.nodes,
+                                    rectFn: _rect,
+                                    color: cs.primary.withValues(alpha: 0.72),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            // Standalone nodes
+                            for (final node in widget.graph.nodes)
+                              if (!node.isGrouped)
+                                Positioned(
+                                  left: _folderPos(node).dx -
+                                      PipelineGrid.portHitPad,
+                                  top: _folderPos(node).dy,
+                                  child: _ComfyNodeCard(
+                                    node: node,
+                                    stepIndex: stepByUnit[node.unitKey],
+                                    slotLabels: node.slotKeys
+                                        .map((k) => slotLabelByKey[k] ?? k)
+                                        .toList(),
+                                    isConnectingSource:
+                                        _connectingFromNodeId == node.id,
+                                    isConnectingTarget:
+                                        connectingUnitKey != null &&
+                                            connectingUnitKey != node.unitKey,
+                                    isActive: _activeNodeId == node.id,
+                                    isSelected: _selectMode &&
+                                        _selectedIds.contains(node.id),
+                                    isDragging: _isBeingDragged(node),
+                                    onTap: () {
+                                      if (widget.readOnly) {
+                                        _editNode(node);
+                                        return;
+                                      }
+                                      if (_connectingFromNodeId != null) {
+                                        _onPortTap(node.id, isOutput: false);
+                                        return;
+                                      }
+                                      if (_selectMode) {
+                                        setState(() {
+                                          if (!_selectedIds.remove(node.id)) {
+                                            _selectedIds.add(node.id);
+                                          }
+                                        });
+                                      } else {
+                                        setState(() {
+                                          _activeNodeId =
+                                              _activeNodeId == node.id
+                                                  ? null
+                                                  : node.id;
+                                          _activeGroupId = null;
+                                        });
+                                      }
+                                    },
+                                    onDoubleTap: () => _editNode(node),
+                                    onPanStart: (_) => _onStartDragNode(node),
+                                    onPanUpdate: _onUpdateDrag,
+                                    onPanEnd: (_) => _onEndDrag(),
+                                    onInPortTap: () =>
+                                        _onPortTap(node.id, isOutput: false),
+                                    onOutPortTap: () =>
+                                        _onPortTap(node.id, isOutput: true),
+                                  ),
+                                ),
+                            // Grouped folder cards
+                            for (final gid in _groupIds())
+                              Builder(
+                                builder: (_) {
+                                  final members = widget.graph.nodes
+                                      .where((n) => n.group == gid)
+                                      .toList();
+                                  final anchor = members.first;
+                                  final pos = _folderPos(anchor);
+                                  final unitKey = anchor.unitKey;
+                                  final groupSlotLabels = members
+                                      .expand((m) => m.slotKeys)
+                                      .map((k) => slotLabelByKey[k] ?? k)
+                                      .toList();
+                                  return Positioned(
+                                    left: pos.dx - PipelineGrid.portHitPad,
+                                    top: pos.dy,
+                                    child: _ComfyFolderCard(
+                                      members: members,
+                                      stepIndex: stepByUnit[unitKey],
+                                      slotLabels: groupSlotLabels,
+                                      hasPrompt: (widget
+                                                  .graph.groupPrompts[gid] ??
+                                              '')
+                                          .isNotEmpty,
+                                      isConnectingSource:
+                                          connectingUnitKey == unitKey,
+                                      isConnectingTarget:
+                                          connectingUnitKey != null &&
+                                              connectingUnitKey != unitKey,
+                                      isActive: _activeGroupId == gid,
+                                      isDragging: _draggingGroupId == gid,
+                                      onTap: () {
+                                        if (widget.readOnly) {
+                                          _editGroupPrompt(gid);
+                                          return;
+                                        }
+                                        if (_connectingFromNodeId != null) {
+                                          _onPortTap(anchor.id,
+                                              isOutput: false);
+                                          return;
+                                        }
+                                        setState(() {
+                                          _activeGroupId =
+                                              _activeGroupId == gid
+                                                  ? null
+                                                  : gid;
+                                          _activeNodeId = null;
+                                        });
+                                      },
+                                      onDoubleTap: () => _editGroupPrompt(gid),
+                                      onPanStart: (_) => _onStartDragGroup(gid),
+                                      onPanUpdate: _onUpdateDrag,
+                                      onPanEnd: (_) => _onEndDrag(),
+                                      onInPortTap: () =>
+                                          _onPortTap(anchor.id, isOutput: false),
+                                      onOutPortTap: () =>
+                                          _onPortTap(anchor.id, isOutput: true),
+                                    ),
+                                  );
+                                },
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+
+                  // Connecting hint banner
+                  if (_connectingFromNodeId != null)
+                    Positioned(
+                      top: 10,
+                      left: 12,
+                      right: 12,
+                      child: Center(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: cs.primary,
+                            borderRadius: BorderRadius.circular(999),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.16),
+                                blurRadius: 8,
+                              ),
+                            ],
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.timeline_rounded,
+                                size: 15,
+                                color: Colors.white,
+                              ),
+                              const SizedBox(width: 6),
+                              const Text(
+                                '点目标节点左侧端口连线（已连则断开）',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              GestureDetector(
+                                onTap: () => setState(
+                                  () => _connectingFromNodeId = null,
+                                ),
+                                child: const Icon(
+                                  Icons.close,
+                                  size: 16,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+
+                  // Floating zoom control pill
+                  Positioned(
+                    top: _connectingFromNodeId != null ? 48 : 10,
+                    right: 10,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: cs.surface.withValues(alpha: 0.94),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: cs.outlineVariant.withValues(alpha: 0.55),
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.08),
+                            blurRadius: 6,
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _zoomIconBtn(
+                            Icons.remove,
+                            () => _setZoom(_currentScale - 0.15),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            child: Text(
+                              '${(_currentScale * 100).round()}%',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: cs.onSurface,
+                              ),
+                            ),
+                          ),
+                          _zoomIconBtn(
+                            Icons.add,
+                            () => _setZoom(_currentScale + 0.15),
+                          ),
+                          Container(
+                            width: 1,
+                            height: 14,
+                            color: cs.outlineVariant.withValues(alpha: 0.5),
+                            margin: const EdgeInsets.symmetric(horizontal: 2),
+                          ),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(6),
+                            onTap: _fitToView,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 4,
+                              ),
+                              child: Text(
+                                '适配',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: cs.primary,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+
+                  // Contextual quick action bar for selected node or folder
+                  if (!widget.readOnly &&
+                      (_activeNodeId != null || _activeGroupId != null))
+                    Positioned(
+                      left: 12,
+                      right: 12,
+                      bottom: 12,
+                      child: Center(
+                        child: _buildQuickActionPill(cs, nodeById),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+
+        // Live topological execution order footer
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerLow,
+            border: Border(
+              top: BorderSide(
+                color: cs.outlineVariant.withValues(alpha: 0.45),
+              ),
+            ),
+          ),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                Text(
+                  '拓扑序：',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
+                if (topoSteps.isEmpty)
+                  Text(
+                    '默认单阶段（全部字段一次生成）',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: cs.onSurfaceVariant,
+                    ),
+                  )
+                else
+                  for (var i = 0; i < topoSteps.length; i++) ...[
+                    if (i > 0)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        child: Icon(
+                          Icons.arrow_forward_rounded,
+                          size: 13,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: cs.surface,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                          color: cs.outlineVariant.withValues(alpha: 0.5),
+                        ),
+                      ),
+                      child: Text(
+                        '#${topoSteps[i].stepIndex} ${topoSteps[i].title}',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w500,
+                          color: cs.onSurface,
+                        ),
+                      ),
+                    ),
+                  ],
+                if (unassigned.isNotEmpty) ...[
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: Icon(
+                      Icons.arrow_forward_rounded,
+                      size: 13,
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.amber.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                        color: Colors.amber.shade700.withValues(alpha: 0.4),
+                      ),
+                    ),
+                    child: Text(
+                      '其余 ${unassigned.length} 字段',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w500,
+                        color: Colors.amber.shade900,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
         ),
       ],
     );
   }
-  Widget _port(bool a)=>Container(width:PipelineGrid.portD,height:PipelineGrid.portD,decoration:BoxDecoration(shape:BoxShape.circle,color:a?Colors.blue:Colors.white,border:Border.all(color:a?Colors.blue:Colors.grey[400]!,width:2)),child:a?Icon(Icons.arrow_forward,size:16,color:Colors.white):null);
+
+  Widget _buildQuickActionPill(
+    ColorScheme cs,
+    Map<String, PipelineNode> nodeById,
+  ) {
+    final isGroup = _activeGroupId != null;
+    final node = _activeNodeId != null ? nodeById[_activeNodeId!] : null;
+    final groupMembers = isGroup
+        ? widget.graph.nodes.where((n) => n.group == _activeGroupId).toList()
+        : const <PipelineNode>[];
+    if (!isGroup && node == null) return const SizedBox.shrink();
+    if (isGroup && groupMembers.isEmpty) return const SizedBox.shrink();
+
+    final label = isGroup
+        ? '分组 (${groupMembers.length})'
+        : (node!.label.isEmpty ? '节点' : node.label);
+    final anchorId = isGroup ? groupMembers.first.id : node!.id;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: cs.surface,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.6)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.14),
+            blurRadius: 12,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 110),
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          _pillAction('编辑', cs.primary, () {
+            if (isGroup) {
+              _editGroupPrompt(_activeGroupId!);
+            } else {
+              _editNode(node!);
+            }
+          }),
+          _pillAction('连线', cs.primary, () {
+            setState(() {
+              _connectingFromNodeId = anchorId;
+              _activeNodeId = null;
+              _activeGroupId = null;
+            });
+          }),
+          if (isGroup)
+            _pillAction('拆组', Colors.purple, () => _ungroup(_activeGroupId!)),
+          _pillAction('删除', Colors.red.shade600, () {
+            if (isGroup) {
+              _removeGroup(_activeGroupId!);
+            } else {
+              _removeNodeById(node!.id);
+            }
+          }),
+        ],
+      ),
+    );
+  }
+
+  Widget _pillAction(String text, Color color, VoidCallback onTap) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(6),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: Text(
+          text,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: color,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _zoomIconBtn(IconData icon, VoidCallback onTap) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(6),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.all(4),
+        child: Icon(icon, size: 15),
+      ),
+    );
+  }
+
+  Widget _toolChip(
+    ColorScheme cs, {
+    required IconData icon,
+    required String label,
+    required VoidCallback? onTap,
+    bool active = false,
+    bool danger = false,
+    bool warning = false,
+  }) {
+    final disabled = onTap == null;
+    final fg = disabled
+        ? cs.onSurfaceVariant.withValues(alpha: 0.4)
+        : danger
+            ? Colors.red.shade700
+            : warning
+                ? Colors.amber.shade900
+                : active
+                    ? cs.onPrimary
+                    : cs.onSurface;
+    final bg = active
+        ? cs.primary
+        : warning
+            ? Colors.amber.withValues(alpha: 0.16)
+            : cs.surface;
+    final border = active
+        ? cs.primary
+        : warning
+            ? Colors.amber.shade700.withValues(alpha: 0.45)
+            : cs.outlineVariant.withValues(alpha: 0.55);
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: border),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 14, color: fg),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: fg,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
-class _FolderCard extends StatelessWidget {
-  final List<PipelineNode> members;
+class _ComfyNodeCard extends StatelessWidget {
+  final PipelineNode node;
+  final int? stepIndex;
+  final List<String> slotLabels;
+  final bool isConnectingSource;
+  final bool isConnectingTarget;
+  final bool isActive;
+  final bool isSelected;
+  final bool isDragging;
   final VoidCallback onTap;
-  final VoidCallback onIn;
-  final VoidCallback onOut;
-  final bool connecting;
-  const _FolderCard({
-    required this.members, required this.onTap,
-    required this.onIn, required this.onOut,
-    this.connecting = false,
+  final VoidCallback onDoubleTap;
+  final GestureDragStartCallback onPanStart;
+  final GestureDragUpdateCallback onPanUpdate;
+  final GestureDragEndCallback onPanEnd;
+  final VoidCallback onInPortTap;
+  final VoidCallback onOutPortTap;
+
+  const _ComfyNodeCard({
+    required this.node,
+    required this.stepIndex,
+    required this.slotLabels,
+    required this.isConnectingSource,
+    required this.isConnectingTarget,
+    required this.isActive,
+    required this.isSelected,
+    required this.isDragging,
+    required this.onTap,
+    required this.onDoubleTap,
+    required this.onPanStart,
+    required this.onPanUpdate,
+    required this.onPanEnd,
+    required this.onInPortTap,
+    required this.onOutPortTap,
   });
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final isStart = node.slotKeys.isEmpty;
     final portHit = PipelineGrid.portHitSize;
     final portPad = PipelineGrid.portHitPad;
-    final w = PipelineGrid.nodeW;
-    final h = PipelineGrid.nodeH * 2;
+
+    final borderColor = isSelected
+        ? Colors.green.shade600
+        : isConnectingSource || isActive
+            ? cs.primary
+            : isDragging
+                ? cs.primary.withValues(alpha: 0.8)
+                : cs.outlineVariant.withValues(alpha: 0.75);
 
     return SizedBox(
-      width: w + portHit,
-      height: h,
-      child: Stack(children: [
-        Positioned(
-          left: portPad,
-          right: portPad,
-          top: 0,
-          bottom: 0,
-          child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          child: Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: connecting
-                  ? Colors.blue.withValues(alpha: 0.08)
-                  : Colors.purple.withValues(alpha: 0.08),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: connecting
-                    ? Colors.blue
-                    : Colors.purple.withValues(alpha: 0.5),
-                width: 1.5,
-              ),
-              boxShadow: [
-                BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 3)
-              ],
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(children: [
-                  const Icon(Icons.folder, size: 16, color: Colors.purple),
-                  const SizedBox(width: 4),
-                  Text('分组 (${members.length})',
-                      style: const TextStyle(
-                          fontSize: 12, fontWeight: FontWeight.w600, color: Colors.purple)),
-                ]),
-                const SizedBox(height: 6),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      for (final m in members.take(2))
-                        Padding(
-                          padding: const EdgeInsets.only(left: 10),
-                          child: _memberLabel(m.label),
-                        ),
-                      if (members.length > 2)
-                        Padding(
-                          padding: const EdgeInsets.only(left: 10),
-                          child: Text('+${members.length - 2} 更多',
-                              style: TextStyle(fontSize: 10, color: Colors.grey[500])),
-                        ),
-                    ],
+      width: PipelineGrid.nodeW + portHit,
+      height: PipelineGrid.nodeH,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Positioned(
+            left: portPad,
+            right: portPad,
+            top: 0,
+            bottom: 0,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onTap,
+              onDoubleTap: onDoubleTap,
+              onPanStart: onPanStart,
+              onPanUpdate: onPanUpdate,
+              onPanEnd: onPanEnd,
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(10, 7, 10, 6),
+                decoration: BoxDecoration(
+                  color: isSelected
+                      ? Colors.green.withValues(alpha: 0.1)
+                      : isStart
+                          ? cs.surfaceContainerHighest.withValues(alpha: 0.75)
+                          : cs.surface,
+                  borderRadius: BorderRadius.circular(11),
+                  border: Border.all(
+                    color: borderColor,
+                    width: (isActive || isSelected || isConnectingSource)
+                        ? 1.8
+                        : 1.1,
                   ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black
+                          .withValues(alpha: isDragging ? 0.16 : 0.06),
+                      blurRadius: isDragging ? 10 : 4,
+                      offset: Offset(0, isDragging ? 4 : 1.5),
+                    ),
+                  ],
                 ),
-              ],
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Row(
+                      children: [
+                        if (stepIndex != null) ...[
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: cs.primary,
+                              borderRadius: BorderRadius.circular(5),
+                            ),
+                            child: Text(
+                              '#$stepIndex',
+                              style: TextStyle(
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w700,
+                                color: cs.onPrimary,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                        ],
+                        Expanded(
+                          child: Text(
+                            node.label.isEmpty ? '节点' : node.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (node.prompt.isNotEmpty)
+                          Icon(
+                            Icons.notes_rounded,
+                            size: 13,
+                            color: cs.primary,
+                          ),
+                        if (isSelected)
+                          Icon(
+                            Icons.check_circle,
+                            size: 14,
+                            color: Colors.green.shade600,
+                          ),
+                      ],
+                    ),
+                    if (slotLabels.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        slotLabels.length <= 2
+                            ? slotLabels.join(' · ')
+                            : '${slotLabels.take(2).join(' · ')} +${slotLabels.length - 2}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
             ),
           ),
-        )),
-        // Input port — centered vertically, full hit box inside layout bounds
-        Positioned(left: 0, top: 0, bottom: 0, width: portHit,
-          child: Center(child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onIn,
-            child: SizedBox(
-              width: portHit, height: portHit,
-              child: Center(child: _port(false)),
+          // Input port (left)
+          Positioned(
+            left: 0,
+            top: 0,
+            bottom: 0,
+            width: portHit,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onInPortTap,
+              child: Center(
+                child: _PortDot(
+                  active: isConnectingTarget,
+                  filled: false,
+                ),
+              ),
             ),
-          ))),
-        // Output port
-        Positioned(right: 0, top: 0, bottom: 0, width: portHit,
-          child: Center(child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onOut,
-            child: SizedBox(
-              width: portHit, height: portHit,
-              child: Center(child: _port(connecting)),
-            ),
-          ))),
-      ]),
-    );
-  }
-
-  Widget _memberLabel(String label) => Row(
-        children: [
-          Text('• ', style: TextStyle(fontSize: 11, color: Colors.grey[700])),
-          Flexible(
-            child: Text(
-              label,
-              style: TextStyle(fontSize: 11, color: Colors.grey[700]),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+          ),
+          // Output port (right)
+          Positioned(
+            right: 0,
+            top: 0,
+            bottom: 0,
+            width: portHit,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onOutPortTap,
+              child: Center(
+                child: _PortDot(
+                  active: isConnectingSource,
+                  filled: isConnectingSource,
+                ),
+              ),
             ),
           ),
         ],
-      );
+      ),
+    );
+  }
+}
 
-  Widget _port(bool a) => Container(
-    width: PipelineGrid.portD, height: PipelineGrid.portD,
-    decoration: BoxDecoration(
-      shape: BoxShape.circle,
-      color: a ? Colors.blue : Colors.white,
-      border: Border.all(color: a ? Colors.blue : Colors.grey[400]!, width: 2),
-    ),
-    child: a ? const Icon(Icons.arrow_forward, size: 16, color: Colors.white) : null,
-  );
+class _ComfyFolderCard extends StatelessWidget {
+  final List<PipelineNode> members;
+  final int? stepIndex;
+  final List<String> slotLabels;
+  final bool hasPrompt;
+  final bool isConnectingSource;
+  final bool isConnectingTarget;
+  final bool isActive;
+  final bool isDragging;
+  final VoidCallback onTap;
+  final VoidCallback onDoubleTap;
+  final GestureDragStartCallback onPanStart;
+  final GestureDragUpdateCallback onPanUpdate;
+  final GestureDragEndCallback onPanEnd;
+  final VoidCallback onInPortTap;
+  final VoidCallback onOutPortTap;
+
+  const _ComfyFolderCard({
+    required this.members,
+    required this.stepIndex,
+    required this.slotLabels,
+    required this.hasPrompt,
+    required this.isConnectingSource,
+    required this.isConnectingTarget,
+    required this.isActive,
+    required this.isDragging,
+    required this.onTap,
+    required this.onDoubleTap,
+    required this.onPanStart,
+    required this.onPanUpdate,
+    required this.onPanEnd,
+    required this.onInPortTap,
+    required this.onOutPortTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final portHit = PipelineGrid.portHitSize;
+    final portPad = PipelineGrid.portHitPad;
+    final accent = Colors.deepPurple.shade400;
+
+    return SizedBox(
+      width: PipelineGrid.nodeW + portHit,
+      height: PipelineGrid.folderH,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Positioned(
+            left: portPad,
+            right: portPad,
+            top: 0,
+            bottom: 0,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onTap,
+              onDoubleTap: onDoubleTap,
+              onPanStart: onPanStart,
+              onPanUpdate: onPanUpdate,
+              onPanEnd: onPanEnd,
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: (isActive || isConnectingSource)
+                        ? cs.primary
+                        : accent.withValues(alpha: 0.6),
+                    width: (isActive || isConnectingSource) ? 1.8 : 1.3,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black
+                          .withValues(alpha: isDragging ? 0.16 : 0.05),
+                      blurRadius: isDragging ? 10 : 4,
+                      offset: Offset(0, isDragging ? 4 : 1.5),
+                    ),
+                  ],
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        if (stepIndex != null) ...[
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 5,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: accent,
+                              borderRadius: BorderRadius.circular(5),
+                            ),
+                            child: Text(
+                              '#$stepIndex',
+                              style: const TextStyle(
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                        ],
+                        Expanded(
+                          child: Text(
+                            '分组 (${members.length})',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: accent,
+                            ),
+                          ),
+                        ),
+                        if (hasPrompt)
+                          Icon(Icons.notes_rounded, size: 13, color: accent),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Expanded(
+                      child: Wrap(
+                        spacing: 4,
+                        runSpacing: 4,
+                        clipBehavior: Clip.hardEdge,
+                        children: [
+                          for (final lbl in slotLabels.take(4))
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 1.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: cs.surface.withValues(alpha: 0.85),
+                                borderRadius: BorderRadius.circular(4),
+                                border: Border.all(
+                                  color:
+                                      cs.outlineVariant.withValues(alpha: 0.45),
+                                ),
+                              ),
+                              child: Text(
+                                lbl,
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  color: cs.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          if (slotLabels.length > 4)
+                            Text(
+                              '+${slotLabels.length - 4}',
+                              style: TextStyle(
+                                fontSize: 10,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            left: 0,
+            top: 0,
+            bottom: 0,
+            width: portHit,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onInPortTap,
+              child: Center(
+                child: _PortDot(active: isConnectingTarget, filled: false),
+              ),
+            ),
+          ),
+          Positioned(
+            right: 0,
+            top: 0,
+            bottom: 0,
+            width: portHit,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onOutPortTap,
+              child: Center(
+                child: _PortDot(
+                  active: isConnectingSource,
+                  filled: isConnectingSource,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PortDot extends StatelessWidget {
+  final bool active;
+  final bool filled;
+
+  const _PortDot({required this.active, required this.filled});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final size = active ? PipelineGrid.portD + 3 : PipelineGrid.portD;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 120),
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: filled ? cs.primary : cs.surface,
+        border: Border.all(
+          color: active ? cs.primary : cs.outline.withValues(alpha: 0.7),
+          width: active ? 2.4 : 1.8,
+        ),
+        boxShadow: active
+            ? [
+                BoxShadow(
+                  color: cs.primary.withValues(alpha: 0.35),
+                  blurRadius: 6,
+                ),
+              ]
+            : null,
+      ),
+    );
+  }
+}
+
+class _DotGridPainter extends CustomPainter {
+  final Color color;
+  static const double _step = 20.0;
+
+  const _DotGridPainter({required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 1.6
+      ..strokeCap = StrokeCap.round;
+
+    final points = <Offset>[];
+    for (double x = _step; x < size.width; x += _step) {
+      for (double y = _step; y < size.height; y += _step) {
+        points.add(Offset(x, y));
+      }
+    }
+    canvas.drawPoints(ui.PointMode.points, points, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _DotGridPainter oldDelegate) =>
+      oldDelegate.color != color;
 }
 
 class _EdgePainter extends CustomPainter {
   final PipelineGraph graph;
   final List<PipelineNode> nodes;
-  final Offset Function(PipelineNode) posFn;
   final Rect Function(PipelineNode) rectFn;
+  final Color color;
 
   _EdgePainter({
     required this.graph,
     required this.nodes,
-    required this.posFn,
     required this.rectFn,
+    required this.color,
   });
 
-  static const double _arrowLen = 9.0;
-  static const double _arrowHalfW = 5.0;
-  static const double _stub = 18.0;
+  static const double _arrowLen = 8.5;
+  static const double _arrowHalfW = 4.5;
+  static const double _stub = 20.0;
   static const double _cornerRadius = 12.0;
 
   @override
   void paint(Canvas c, Size s) {
-    final color = Colors.blueGrey[300]!;
     final strokePaint = Paint()
       ..color = color
-      ..strokeWidth = 2
+      ..strokeWidth = 2.0
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round;
@@ -814,10 +2016,13 @@ class _EdgePainter extends CustomPainter {
 
     const portR = PipelineGrid.portD / 2;
     final m = {for (final n in nodes) n.id: n};
+    final drawnUnitPairs = <String>{};
 
     for (final e in graph.edges) {
       final f = m[e.from], t = m[e.to];
       if (f == null || t == null) continue;
+      if (f.unitKey == t.unitKey) continue;
+      if (!drawnUnitPairs.add('${f.unitKey}->${t.unitKey}')) continue;
 
       final fr = rectFn(f), tr = rectFn(t);
       final start = Offset(fr.right + portR, fr.center.dy);
@@ -848,17 +2053,21 @@ class _EdgePainter extends CustomPainter {
         } else if (fr.top >= tr.bottom - 2) {
           midY = (tr.bottom + fr.top) / 2;
         } else {
-          midY = max(fr.bottom, tr.bottom) + 18.0;
+          midY = max(fr.bottom, tr.bottom) + 20.0;
         }
 
-        _buildRoundedPolyline(path, [
-          start,
-          Offset(outX, start.dy),
-          Offset(outX, midY),
-          Offset(inX, midY),
-          Offset(inX, end.dy),
-          lineEnd,
-        ], _cornerRadius);
+        _buildRoundedPolyline(
+          path,
+          [
+            start,
+            Offset(outX, start.dy),
+            Offset(outX, midY),
+            Offset(inX, midY),
+            Offset(inX, end.dy),
+            lineEnd,
+          ],
+          _cornerRadius,
+        );
       }
 
       c.drawPath(path, strokePaint);
@@ -911,5 +2120,5 @@ class _EdgePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant CustomPainter o) => true;
+  bool shouldRepaint(covariant _EdgePainter oldDelegate) => true;
 }
