@@ -305,7 +305,7 @@ class _ExpandedTemplateCard extends ConsumerWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           InkWell(
-            onTap: () => context.push('/templates/${template.id}/edit'),
+            onTap: () => context.push('/templates/${template.id}/overview'),
             child: Padding(
               padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
               child: Row(

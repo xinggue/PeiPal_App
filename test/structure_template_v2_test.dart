@@ -1,13 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:peipal/data/services/structure_field_assistant.dart';
 import 'package:peipal/domain/models/catalog_definition.dart';
+import 'package:peipal/domain/models/content_template.dart';
 import 'package:peipal/domain/models/pipeline_graph.dart';
 import 'package:peipal/domain/models/structure_field_summary.dart';
 import 'package:peipal/domain/models/template.dart';
 import 'package:peipal/presentation/pages/templates/ai_attachment_strip.dart';
 import 'package:peipal/presentation/pages/templates/template_editor_page.dart';
+import 'package:peipal/presentation/pages/templates/template_overview_page.dart';
 import 'package:peipal/providers/providers.dart';
 import 'package:peipal/providers/storefront_compliance_provider.dart';
 
@@ -374,5 +377,150 @@ void main() {
       await tester.pump(const Duration(seconds: 4));
       expect(updatedText, '修改后的正文');
     });
+  });
+
+  group('TemplateOverviewPage & unified AI menus', () {
+    testWidgets(
+      'TemplateOverviewPage previews fields, flows, content templates, and routes to edit/new',
+      (tester) async {
+        final t1 = Template(
+          id: 't1',
+          name: '门诊病历',
+          slots: const [
+            TemplateSlot(
+              key: 'cc',
+              label: '主诉',
+              type: SlotType.text,
+              defaultValue: '无',
+              order: 0,
+            ),
+            TemplateSlot(
+              key: 'dx',
+              label: '诊断',
+              type: SlotType.dropdown,
+              options: ['高血压', '糖尿病'],
+              order: 1,
+            ),
+          ],
+        );
+        final ct1 = ContentTemplate(
+          id: 'ct1',
+          structureTemplateId: 't1',
+          name: '糖尿病复诊',
+        );
+
+        final router = GoRouter(
+          routes: [
+            GoRoute(
+              path: '/',
+              builder: (_, _) => const TemplateOverviewPage(templateId: 't1'),
+            ),
+            GoRoute(
+              path: '/templates/:id/edit',
+              builder: (_, s) => Scaffold(
+                body: Text('EDIT:${s.pathParameters['id']}'),
+              ),
+            ),
+            GoRoute(
+              path: '/templates/:id/content/new',
+              builder: (_, s) => Scaffold(
+                body: Text('NEW_CT:${s.pathParameters['id']}'),
+              ),
+            ),
+            GoRoute(
+              path: '/templates/:sid/content/:cid/edit',
+              builder: (_, s) => Scaffold(
+                body: Text(
+                  'EDIT_CT:${s.pathParameters['sid']}:${s.pathParameters['cid']}',
+                ),
+              ),
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              templatesProvider.overrideWith((_) => Stream.value([t1])),
+              contentTemplatesProvider('t1')
+                  .overrideWith((_) => Stream.value([ct1])),
+              catalogsProvider.overrideWith(
+                (ref) async => const <CatalogDefinition>[],
+              ),
+            ],
+            child: MaterialApp.router(routerConfig: router),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('文书详情'), findsOneWidget);
+        expect(find.text('门诊病历'), findsOneWidget);
+        expect(find.text('字段 (2)'), findsOneWidget);
+        expect(find.text('主诉'), findsOneWidget);
+        expect(find.text('诊断'), findsOneWidget);
+        expect(find.text('单阶段 (默认)'), findsOneWidget);
+        expect(find.text('下属内容模板 (1)'), findsOneWidget);
+        expect(find.text('糖尿病复诊'), findsOneWidget);
+
+        // Tap a field to inspect its read-only details sheet
+        await tester.tap(find.text('诊断'));
+        await tester.pumpAndSettle();
+        expect(find.text('高血压、糖尿病'), findsOneWidget);
+        Navigator.of(tester.element(find.text('高血压、糖尿病'))).pop();
+        await tester.pumpAndSettle();
+
+        // Tap linked content template -> goes to content template editor
+        await tester.tap(find.text('糖尿病复诊'));
+        await tester.pumpAndSettle();
+        expect(find.text('EDIT_CT:t1:ct1'), findsOneWidget);
+        router.pop();
+        await tester.pumpAndSettle();
+
+        // Tap bottom "编辑文书类型" -> goes to structure editor
+        await tester.tap(find.text('编辑文书类型'));
+        await tester.pumpAndSettle();
+        expect(find.text('EDIT:t1'), findsOneWidget);
+        router.pop();
+        await tester.pumpAndSettle();
+
+        // Tap bottom "新建内容模板" -> goes to new content template
+        await tester.tap(find.text('新建内容模板'));
+        await tester.pumpAndSettle();
+        expect(find.text('NEW_CT:t1'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'TemplateEditorPage bottom bar shows expand arrow & AI + menu has only 拍照/相册/选文件',
+      (tester) async {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              isChinaAiRestrictedProvider.overrideWithValue(false),
+              catalogsProvider.overrideWith(
+                (ref) async => const <CatalogDefinition>[],
+              ),
+            ],
+            child: const MaterialApp(home: TemplateEditorPage()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Unified bottom AI bar uses expand_less_rounded arrow
+        expect(find.byIcon(Icons.expand_less_rounded), findsOneWidget);
+
+        // Open AI sheet via bottom bar
+        await tester.tap(find.byIcon(Icons.expand_less_rounded));
+        await tester.pumpAndSettle();
+
+        // Empty-state quick actions & + menu only expose 拍照 / 相册 / 选文件
+        expect(find.text('拍照'), findsOneWidget);
+        expect(find.text('相册'), findsOneWidget);
+        expect(find.text('选文件'), findsOneWidget);
+        expect(find.textContaining('OCR'), findsNothing);
+        expect(find.textContaining('导入文档'), findsNothing);
+        expect(find.text('粘贴'), findsNothing);
+      },
+    );
   });
 }

@@ -599,9 +599,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
       content: '当前文书类型修改尚未保存，离开将会丢失修改。',
       onSave: () => _save(popOnSuccess: false),
       child: Scaffold(
-        backgroundColor: pureCardBg,
         appBar: AppBar(
-          backgroundColor: pureCardBg,
           title: Text(titleText),
           actions: [
             Padding(
@@ -643,7 +641,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                   if (!isAiRestricted && _aiSession != null) ...[
                     AiAssistantHeroCard(
                       title: 'AI 字段助手',
-                      defaultSubtitle: '拍表单、贴文本或对话提取字段',
+                      defaultSubtitle: '拍照、选文件或对话提取字段',
                       isSending: _aiSession!.isSending,
                       statusText: _liveAiStatusText(),
                       turnCount: _aiSession!.userTurnCount,
@@ -652,13 +650,15 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                     const SizedBox(height: 10),
                   ],
 
-                  // 2. Unified Aligned Info & Subpages Card (pure white)
+                  // 2. Unified Aligned Info & Subpages Card (matches ContentTemplateEditorPage)
                   Material(
-                    color: pureCardBg,
+                    color: cs.surfaceContainerLow,
                     clipBehavior: Clip.antiAlias,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
-                      side: BorderSide(color: cardBorderColor),
+                      side: BorderSide(
+                        color: cs.outlineVariant.withValues(alpha: 0.45),
+                      ),
                     ),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
@@ -710,13 +710,15 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                   ),
                   const SizedBox(height: 10),
 
-                  // 3. Clean Document Name Card (pure white)
+                  // 3. Clean Document Name Card (matches ContentTemplateEditorPage)
                   Container(
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
-                      color: pureCardBg,
+                      color: cs.surfaceContainerLow,
                       borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: cardBorderColor),
+                      border: Border.all(
+                        color: cs.outlineVariant.withValues(alpha: 0.45),
+                      ),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -757,7 +759,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                                   cs.onSurfaceVariant.withValues(alpha: 0.5),
                             ),
                             filled: true,
-                            fillColor: pureCardBg,
+                            fillColor: cs.surface,
                             isDense: true,
                             contentPadding: const EdgeInsets.symmetric(
                               horizontal: 12,
@@ -864,11 +866,11 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                         borderColor: cardBorderColor,
                       ),
                     ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 4),
 
-                  // 6. Pure-White Inline Quick-Add Card
+                  // 6. Pure-White Compact Inline Quick-Add Card
                   Container(
-                    padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+                    padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
                     decoration: BoxDecoration(
                       color: pureCardBg,
                       borderRadius: BorderRadius.circular(12),
@@ -1020,14 +1022,14 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
 
     return Padding(
       key: ValueKey(slot.key),
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.only(bottom: 5),
       child: Material(
         color: isSelected
             ? cs.primaryContainer.withValues(alpha: 0.25)
             : pureCardBg,
         clipBehavior: Clip.antiAlias,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(11),
           side: BorderSide(
             color: isSelected
                 ? cs.primary.withValues(alpha: 0.55)
@@ -1053,13 +1055,13 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
             });
           },
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(14, 14, 8, 14),
+            padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
             child: Row(
               children: [
                 if (_selectMode)
                   SizedBox(
-                    width: 30,
-                    height: 28,
+                    width: 28,
+                    height: 24,
                     child: Checkbox(
                       value: isSelected,
                       visualDensity: VisualDensity.compact,
@@ -1074,8 +1076,8 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                   )
                 else
                   Container(
-                    width: 30,
-                    height: 30,
+                    width: 26,
+                    height: 26,
                     decoration: BoxDecoration(
                       color: cs.secondaryContainer.withValues(alpha: 0.8),
                       shape: BoxShape.circle,
@@ -1084,23 +1086,23 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                     child: Text(
                       '${index + 1}',
                       style: TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 12,
                         fontWeight: FontWeight.w600,
                         color: cs.onSecondaryContainer,
                       ),
                     ),
                   ),
-                const SizedBox(width: 12),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Wrap(
                     spacing: 6,
-                    runSpacing: 5,
+                    runSpacing: 4,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Text(
                         slot.label,
                         style: const TextStyle(
-                          fontSize: 15.5,
+                          fontSize: 15,
                           fontWeight: FontWeight.w500,
                         ),
                       ),
@@ -1111,10 +1113,10 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                 ReorderableDragStartListener(
                   index: index,
                   child: Padding(
-                    padding: const EdgeInsets.all(6),
+                    padding: const EdgeInsets.all(5),
                     child: Icon(
                       Icons.drag_handle_rounded,
-                      size: 22,
+                      size: 20,
                       color: cs.onSurfaceVariant.withValues(alpha: 0.55),
                     ),
                   ),
@@ -1220,88 +1222,68 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
 
   Widget _buildBottomAiBar(ColorScheme cs) {
     final session = _aiSession;
-    final isSending = session?.isSending ?? false;
-    final barBg = Theme.of(context).brightness == Brightness.light
-        ? Colors.white
-        : cs.surfaceContainerLowest;
+    final turnCount = session?.userTurnCount ?? 0;
+    final sending = session?.isSending ?? false;
+    final label = sending
+        ? _liveAiStatusText()
+        : (turnCount > 0
+            ? '继续与 AI 对话提取字段（已对话 $turnCount 轮）'
+            : 'AI 字段助手：拍照、选文件或对话提取字段');
 
     return SafeArea(
       top: false,
       child: Container(
-        padding: const EdgeInsets.fromLTRB(10, 7, 10, 8),
+        padding: const EdgeInsets.fromLTRB(14, 8, 14, 10),
         decoration: BoxDecoration(
-          color: barBg,
+          color: cs.surface,
           border: Border(
-            top: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.45)),
+            top: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.5)),
           ),
         ),
-        child: Row(
-          children: [
-            IconButton(
-              tooltip: '拍表单 / 贴文本提取字段',
-              icon: Icon(
-                Icons.add_circle_outline_rounded,
-                color: cs.primary,
-                size: 23,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () => _openAiChatSheet(),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: sending
+                  ? cs.primaryContainer.withValues(alpha: 0.45)
+                  : cs.surfaceContainerLow,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: cs.primary.withValues(alpha: sending ? 0.5 : 0.25),
               ),
-              visualDensity: VisualDensity.compact,
-              onPressed: () => _openAiChatSheet(autoOpenExternalMenu: true),
             ),
-            const SizedBox(width: 4),
-            Expanded(
-              child: InkWell(
-                borderRadius: BorderRadius.circular(20),
-                onTap: () => _openAiChatSheet(),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 13,
-                    vertical: 9,
-                  ),
-                  decoration: BoxDecoration(
-                    color: cs.surfaceContainerHighest.withValues(alpha: 0.5),
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Row(
-                    children: [
-                      if (isSending) ...[
-                        SizedBox(
-                          width: 13,
-                          height: 13,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 1.8,
-                            color: cs.primary,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                      ],
-                      Expanded(
-                        child: Text(
-                          isSending
-                              ? _liveAiStatusText()
-                              : '拍表单、贴文本或对话提取字段…',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: isSending
-                                ? cs.primary
-                                : cs.onSurfaceVariant.withValues(alpha: 0.7),
-                          ),
-                        ),
-                      ),
-                    ],
+            child: Row(
+              children: [
+                if (sending)
+                  SizedBox(
+                    width: 15,
+                    height: 15,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: cs.primary,
+                    ),
+                  )
+                else
+                  Icon(Icons.auto_awesome, size: 17, color: cs.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: sending ? FontWeight.w500 : FontWeight.normal,
+                      color: sending ? cs.primary : cs.onSurfaceVariant,
+                    ),
                   ),
                 ),
-              ),
+                Icon(Icons.expand_less_rounded, size: 19, color: cs.primary),
+              ],
             ),
-            const SizedBox(width: 6),
-            IconButton.filledTonal(
-              tooltip: '打开 AI 字段助手',
-              icon: const Icon(Icons.auto_awesome, size: 18),
-              visualDensity: VisualDensity.compact,
-              onPressed: () => _openAiChatSheet(),
-            ),
-          ],
+          ),
         ),
       ),
     );

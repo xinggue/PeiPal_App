@@ -13,6 +13,7 @@ import '../presentation/pages/chat/chat_page.dart';
 import '../presentation/pages/chat/record_review_page.dart';
 import '../presentation/pages/templates/docs_hub_page.dart';
 import '../presentation/pages/templates/template_list_page.dart';
+import '../presentation/pages/templates/template_overview_page.dart';
 import '../presentation/pages/templates/template_editor_page.dart';
 import '../presentation/pages/templates/content_template_list_page.dart';
 import '../presentation/pages/templates/content_template_editor_page.dart';
@@ -181,6 +182,14 @@ final routerProvider = Provider<GoRouter>((ref) {
         path: '/templates/new',
         name: 'template_new',
         builder: (context, state) => const TemplateEditorPage(),
+      ),
+      GoRoute(
+        path: '/templates/:id/overview',
+        name: 'template_overview',
+        builder: (context, state) {
+          final id = state.pathParameters['id']!;
+          return TemplateOverviewPage(templateId: id);
+        },
       ),
       GoRoute(
         path: '/templates/:id/edit',

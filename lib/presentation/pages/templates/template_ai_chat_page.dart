@@ -68,7 +68,7 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         if (widget.autoOpenTextPicker) {
-          _addTextOrOcrAttachment();
+          _showExternalInputMenu();
         } else if (widget.autoOpenTemplatePicker) {
           _pickOtherTemplateAttachment();
         }
@@ -263,32 +263,25 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
           children: [
             ListTile(
               leading: const Icon(Icons.camera_alt_outlined),
-              title: const Text('拍照识别 (OCR)'),
+              title: const Text('拍照'),
               onTap: () => Navigator.pop(ctx, 'camera'),
             ),
             ListTile(
               leading: const Icon(Icons.photo_library_outlined),
-              title: const Text('相册选图 (OCR)'),
+              title: const Text('相册'),
               onTap: () => Navigator.pop(ctx, 'gallery'),
             ),
             ListTile(
-              leading: const Icon(Icons.upload_file_outlined),
-              title: const Text('导入文档 (PDF / Word / TXT)'),
+              leading: const Icon(Icons.folder_open_outlined),
+              title: const Text('选文件'),
               onTap: () => Navigator.pop(ctx, 'document'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.content_paste_outlined),
-              title: const Text('粘贴参考文本'),
-              onTap: () => Navigator.pop(ctx, 'paste'),
             ),
           ],
         ),
       ),
     );
     if (!mounted || choice == null) return;
-    if (choice == 'paste') {
-      await _addTextOrOcrAttachment();
-    } else if (choice == 'camera') {
+    if (choice == 'camera') {
       await _captureCameraOcrAndAttach();
     } else if (choice == 'gallery') {
       await _pickGalleryOcrAndAttach();
@@ -511,86 +504,6 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
     }
 
     return items;
-  }
-
-  Future<void> _addTextOrOcrAttachment() async {
-    final textCtrl = TextEditingController();
-    final result = await showModalBottomSheet<String>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (ctx) {
-        final bottomInset = MediaQuery.of(ctx).viewInsets.bottom;
-        return Padding(
-          padding: EdgeInsets.fromLTRB(18, 14, 18, 16 + bottomInset),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Text(
-                    '粘贴参考文本',
-                    style:
-                        TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600),
-                  ),
-                  const Spacer(),
-                  IconButton(
-                    icon: const Icon(Icons.close, size: 20),
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () => Navigator.pop(ctx),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: textCtrl,
-                autofocus: true,
-                maxLines: 8,
-                minLines: 4,
-                style: const TextStyle(fontSize: 13),
-                decoration: InputDecoration(
-                  hintText: '粘贴范文或写作规范（建议先去除隐私信息）',
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  isDense: true,
-                ),
-              ),
-              const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton(
-                  onPressed: () {
-                    final txt = textCtrl.text.trim();
-                    if (txt.isEmpty) {
-                      showAppToast(ctx, '请先粘贴参考文本');
-                      return;
-                    }
-                    Navigator.pop(ctx, txt);
-                  },
-                  child: const Text('添加为参考'),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-
-    WidgetsBinding.instance.addPostFrameCallback((_) => textCtrl.dispose());
-    if (result == null || !mounted) return;
-    final idx = widget.controller.attachments
-            .whereType<TextSampleAttachment>()
-            .length +
-        1;
-    widget.controller.addAttachment(
-      TextSampleAttachment(
-        id: 'txt_${DateTime.now().microsecondsSinceEpoch}',
-        title: idx == 1 ? '参考文本' : '参考文本 $idx',
-        text: result,
-      ),
-    );
   }
 
   Future<void> _showMentionPicker() async {
@@ -836,7 +749,7 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
                           crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
                             IconButton(
-                              tooltip: '添加文本或拍照识别',
+                              tooltip: '拍照 / 相册 / 选文件',
                               icon: Icon(
                                 Icons.add_circle_outline_rounded,
                                 size: 22,

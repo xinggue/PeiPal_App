@@ -96,6 +96,12 @@ void main() {
             builder: (_, _) => const Scaffold(body: Text('TEMPLATE_NEW')),
           ),
           GoRoute(
+            path: '/templates/:id/overview',
+            builder: (_, s) => Scaffold(
+              body: Text('TEMPLATE_OVERVIEW:${s.pathParameters['id']}'),
+            ),
+          ),
+          GoRoute(
             path: '/templates/:id/edit',
             builder: (_, s) =>
                 Scaffold(body: Text('TEMPLATE_EDIT:${s.pathParameters['id']}')),
@@ -272,12 +278,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('CONTENT_EDIT:t1:ct1'), findsOneWidget);
 
-      // 8. 返回后点击文书类型进入结构编辑
+      // 8. 返回后点击文书类型先进入预览页
       router.pop();
       await tester.pumpAndSettle();
       await tester.tap(find.text('门诊病历'));
       await tester.pumpAndSettle();
-      expect(find.text('TEMPLATE_EDIT:t1'), findsOneWidget);
+      expect(find.text('TEMPLATE_OVERVIEW:t1'), findsOneWidget);
     },
   );
 

@@ -100,32 +100,25 @@ class _StructureAiChatSheetState extends ConsumerState<StructureAiChatSheet> {
           children: [
             ListTile(
               leading: const Icon(Icons.camera_alt_outlined),
-              title: const Text('拍照识别表单 (OCR)'),
+              title: const Text('拍照'),
               onTap: () => Navigator.pop(ctx, 'camera'),
             ),
             ListTile(
               leading: const Icon(Icons.photo_library_outlined),
-              title: const Text('相册选图识别 (OCR)'),
+              title: const Text('相册'),
               onTap: () => Navigator.pop(ctx, 'gallery'),
             ),
             ListTile(
-              leading: const Icon(Icons.upload_file_outlined),
-              title: const Text('导入文档 (PDF / Word / TXT)'),
+              leading: const Icon(Icons.folder_open_outlined),
+              title: const Text('选文件'),
               onTap: () => Navigator.pop(ctx, 'document'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.content_paste_outlined),
-              title: const Text('粘贴表单或文书文本'),
-              onTap: () => Navigator.pop(ctx, 'paste'),
             ),
           ],
         ),
       ),
     );
     if (!mounted || choice == null) return;
-    if (choice == 'paste') {
-      await _addPastedTextAttachment();
-    } else if (choice == 'camera') {
+    if (choice == 'camera') {
       await _captureCameraOcrAndAttach();
     } else if (choice == 'gallery') {
       await _pickGalleryOcrAndAttach();
@@ -271,87 +264,6 @@ class _StructureAiChatSheetState extends ConsumerState<StructureAiChatSheet> {
     }
 
     return items;
-  }
-
-  Future<void> _addPastedTextAttachment() async {
-    final textCtrl = TextEditingController();
-    final result = await showModalBottomSheet<String>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (ctx) {
-        final bottomInset = MediaQuery.of(ctx).viewInsets.bottom;
-        return Padding(
-          padding: EdgeInsets.fromLTRB(18, 14, 18, 16 + bottomInset),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Text(
-                    '粘贴表单或文书文本',
-                    style:
-                        TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600),
-                  ),
-                  const Spacer(),
-                  IconButton(
-                    icon: const Icon(Icons.close, size: 20),
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () => Navigator.pop(ctx),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: textCtrl,
-                autofocus: true,
-                maxLines: 8,
-                minLines: 4,
-                style: const TextStyle(fontSize: 13),
-                decoration: InputDecoration(
-                  hintText: '粘贴空白表单栏目、病历结构或文书样例…',
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  const Spacer(),
-                  FilledButton(
-                    onPressed: () {
-                      final txt = textCtrl.text.trim();
-                      if (txt.isEmpty) return;
-                      Navigator.pop(ctx, txt);
-                    },
-                    child: const Text('添加到参考'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        );
-      },
-    );
-    textCtrl.dispose();
-
-    if (result != null && result.isNotEmpty && mounted) {
-      final firstLine = result
-          .split('\n')
-          .map((e) => e.trim())
-          .firstWhere((e) => e.isNotEmpty, orElse: () => '粘贴表单');
-      final shortTitle =
-          firstLine.length > 10 ? '${firstLine.substring(0, 10)}…' : firstLine;
-      widget.controller.addAttachment(
-        StructureFieldAttachment(
-          id: 'txt_${DateTime.now().microsecondsSinceEpoch}',
-          title: '文本：$shortTitle',
-          text: result,
-        ),
-      );
-    }
   }
 
   String _typeBadgeLabel(SlotType t) => switch (t) {
@@ -520,7 +432,7 @@ class _StructureAiChatSheetState extends ConsumerState<StructureAiChatSheet> {
                           crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
                             IconButton(
-                              tooltip: '拍照 / 相册识别 / 粘贴文本',
+                              tooltip: '拍照 / 相册 / 选文件',
                               icon: Icon(
                                 Icons.add_circle_outline_rounded,
                                 color: cs.onSurfaceVariant,
@@ -542,7 +454,7 @@ class _StructureAiChatSheetState extends ConsumerState<StructureAiChatSheet> {
                                 textInputAction: TextInputAction.send,
                                 onSubmitted: (_) => ctrl.send(),
                                 decoration: InputDecoration(
-                                  hintText: '输入要求，或点 + 拍表单 / 贴文本…',
+                                  hintText: '输入要求，或点 + 拍照/选文件…',
                                   hintStyle: TextStyle(
                                     fontSize: 13.5,
                                     color: cs.onSurfaceVariant
@@ -628,7 +540,7 @@ class _StructureAiChatSheetState extends ConsumerState<StructureAiChatSheet> {
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
                 ),
                 icon: const Icon(Icons.camera_alt_outlined, size: 16),
-                label: const Text('拍表单', style: TextStyle(fontSize: 12.5)),
+                label: const Text('拍照', style: TextStyle(fontSize: 12.5)),
                 onPressed: _captureCameraOcrAndAttach,
               ),
             ),
@@ -638,9 +550,9 @@ class _StructureAiChatSheetState extends ConsumerState<StructureAiChatSheet> {
                 style: OutlinedButton.styleFrom(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
                 ),
-                icon: const Icon(Icons.upload_file_outlined, size: 16),
-                label: const Text('导文档', style: TextStyle(fontSize: 12.5)),
-                onPressed: _pickDocumentFilesAndParse,
+                icon: const Icon(Icons.photo_library_outlined, size: 16),
+                label: const Text('相册', style: TextStyle(fontSize: 12.5)),
+                onPressed: _pickGalleryOcrAndAttach,
               ),
             ),
             const SizedBox(width: 8),
@@ -649,9 +561,9 @@ class _StructureAiChatSheetState extends ConsumerState<StructureAiChatSheet> {
                 style: OutlinedButton.styleFrom(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
                 ),
-                icon: const Icon(Icons.content_paste_outlined, size: 16),
-                label: const Text('贴文本', style: TextStyle(fontSize: 12.5)),
-                onPressed: _addPastedTextAttachment,
+                icon: const Icon(Icons.folder_open_outlined, size: 16),
+                label: const Text('选文件', style: TextStyle(fontSize: 12.5)),
+                onPressed: _pickDocumentFilesAndParse,
               ),
             ),
           ],
