@@ -582,6 +582,10 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
         ? '预览文书类型 · ${_nameCtrl.text}'
         : (_isNew ? '新建文书类型' : '编辑文书类型');
 
+    final isLight = Theme.of(context).brightness == Brightness.light;
+    final pureCardBg = isLight ? Colors.white : cs.surfaceContainerLowest;
+    final cardBorderColor = cs.outlineVariant.withValues(alpha: 0.48);
+
     final dirty = _hasUnsavedChanges;
     _lastDirty = dirty;
 
@@ -595,7 +599,9 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
       content: '当前文书类型修改尚未保存，离开将会丢失修改。',
       onSave: () => _save(popOnSuccess: false),
       child: Scaffold(
+        backgroundColor: pureCardBg,
         appBar: AppBar(
+          backgroundColor: pureCardBg,
           title: Text(titleText),
           actions: [
             Padding(
@@ -646,15 +652,13 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                     const SizedBox(height: 10),
                   ],
 
-                  // 2. Unified Aligned Info & Subpages Card
+                  // 2. Unified Aligned Info & Subpages Card (pure white)
                   Material(
-                    color: cs.surface,
+                    color: pureCardBg,
                     clipBehavior: Clip.antiAlias,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
-                      side: BorderSide(
-                        color: cs.outlineVariant.withValues(alpha: 0.5),
-                      ),
+                      side: BorderSide(color: cardBorderColor),
                     ),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
@@ -706,15 +710,13 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                   ),
                   const SizedBox(height: 10),
 
-                  // 3. Clean Document Name Card
+                  // 3. Clean Document Name Card (pure white)
                   Container(
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
-                      color: cs.surface,
+                      color: pureCardBg,
                       borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: cs.outlineVariant.withValues(alpha: 0.5),
-                      ),
+                      border: Border.all(color: cardBorderColor),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -755,7 +757,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                                   cs.onSurfaceVariant.withValues(alpha: 0.5),
                             ),
                             filled: true,
-                            fillColor: cs.surface,
+                            fillColor: pureCardBg,
                             isDense: true,
                             contentPadding: const EdgeInsets.symmetric(
                               horizontal: 12,
@@ -817,130 +819,126 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                   ),
                   const SizedBox(height: 6),
 
-                  // 5. Pure-White Spacious Reorderable Field List + Inline Quick-Add Bar
-                  Material(
-                    color: cs.surface,
-                    clipBehavior: Clip.antiAlias,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      side: BorderSide(
-                        color: cs.outlineVariant.withValues(alpha: 0.5),
+                  // 5. Pure-White Individual Reorderable Field Cards
+                  if (_slots.isEmpty)
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(16, 26, 16, 24),
+                      decoration: BoxDecoration(
+                        color: pureCardBg,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: cardBorderColor),
+                      ),
+                      child: Text(
+                        '暂无字段，可在下方直接输入添加，或点击上方 AI 字段助手批量提取',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    )
+                  else
+                    ReorderableListView.builder(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      buildDefaultDragHandles: false,
+                      proxyDecorator: (child, index, animation) => Material(
+                        color: Colors.transparent,
+                        elevation: 4,
+                        borderRadius: BorderRadius.circular(12),
+                        child: child,
+                      ),
+                      itemCount: _slots.length,
+                      onReorderItem: (oldIndex, newIndex) {
+                        setState(() {
+                          final item = _slots.removeAt(oldIndex);
+                          _slots.insert(newIndex, item);
+                          _reindexSlots();
+                        });
+                      },
+                      itemBuilder: (_, index) => _buildSlotRow(
+                        cs,
+                        index,
+                        catalogNameById,
+                        pureCardBg: pureCardBg,
+                        borderColor: cardBorderColor,
                       ),
                     ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
+                  const SizedBox(height: 6),
+
+                  // 6. Pure-White Inline Quick-Add Card
+                  Container(
+                    padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+                    decoration: BoxDecoration(
+                      color: pureCardBg,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: cardBorderColor),
+                    ),
+                    child: Row(
                       children: [
-                        if (_slots.isEmpty)
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 28, 16, 24),
-                            child: Text(
-                              '暂无字段，可在下方直接输入添加，或点击上方 AI 字段助手批量提取',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
+                        Expanded(
+                          child: TextField(
+                            controller: _quickAddCtrl,
+                            textInputAction: TextInputAction.done,
+                            onSubmitted: (_) => _quickAddSlot(),
+                            style: const TextStyle(fontSize: 14),
+                            decoration: InputDecoration(
+                              hintText: '输入字段名，一键添加文本字段…',
+                              hintStyle: TextStyle(
                                 fontSize: 13.5,
-                                color: cs.onSurfaceVariant,
+                                color: cs.onSurfaceVariant
+                                    .withValues(alpha: 0.55),
                               ),
-                            ),
-                          )
-                        else
-                          ReorderableListView.builder(
-                            shrinkWrap: true,
-                            physics: const NeverScrollableScrollPhysics(),
-                            buildDefaultDragHandles: false,
-                            itemCount: _slots.length,
-                            onReorderItem: (oldIndex, newIndex) {
-                              setState(() {
-                                final item = _slots.removeAt(oldIndex);
-                                _slots.insert(newIndex, item);
-                                _reindexSlots();
-                              });
-                            },
-                            itemBuilder: (_, index) => _buildSlotRow(
-                              cs,
-                              index,
-                              catalogNameById,
-                            ),
-                          ),
-                        // Inline Quick-Add Row (clean white surface)
-                        Container(
-                          padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
-                          decoration: BoxDecoration(
-                            color: cs.surface,
-                            border: Border(
-                              top: BorderSide(
-                                color:
-                                    cs.outlineVariant.withValues(alpha: 0.45),
+                              filled: true,
+                              fillColor: pureCardBg,
+                              isDense: true,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 11,
+                                vertical: 9,
+                              ),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(9),
+                                borderSide: BorderSide(
+                                  color: cs.outlineVariant
+                                      .withValues(alpha: 0.55),
+                                ),
+                              ),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(9),
+                                borderSide: BorderSide(
+                                  color: cs.outlineVariant
+                                      .withValues(alpha: 0.55),
+                                ),
                               ),
                             ),
                           ),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: TextField(
-                                  controller: _quickAddCtrl,
-                                  textInputAction: TextInputAction.done,
-                                  onSubmitted: (_) => _quickAddSlot(),
-                                  style: const TextStyle(fontSize: 13.5),
-                                  decoration: InputDecoration(
-                                    hintText: '输入字段名，一键添加文本字段…',
-                                    hintStyle: TextStyle(
-                                      fontSize: 13,
-                                      color: cs.onSurfaceVariant
-                                          .withValues(alpha: 0.6),
-                                    ),
-                                    filled: true,
-                                    fillColor: cs.surface,
-                                    isDense: true,
-                                    contentPadding: const EdgeInsets.symmetric(
-                                      horizontal: 11,
-                                      vertical: 9,
-                                    ),
-                                    border: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(9),
-                                      borderSide: BorderSide(
-                                        color: cs.outlineVariant
-                                            .withValues(alpha: 0.55),
-                                      ),
-                                    ),
-                                    enabledBorder: OutlineInputBorder(
-                                      borderRadius: BorderRadius.circular(9),
-                                      borderSide: BorderSide(
-                                        color: cs.outlineVariant
-                                            .withValues(alpha: 0.55),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              IconButton(
-                                tooltip: '详细配置新字段',
-                                icon: Icon(
-                                  Icons.tune_rounded,
-                                  size: 20,
-                                  color: cs.onSurfaceVariant,
-                                ),
-                                visualDensity: VisualDensity.compact,
-                                onPressed: _addSlotWithSheet,
-                              ),
-                              FilledButton(
-                                style: FilledButton.styleFrom(
-                                  visualDensity: VisualDensity.compact,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 10,
-                                  ),
-                                ),
-                                onPressed: _quickAddSlot,
-                                child: const Text(
-                                  '添加',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                            ],
+                        ),
+                        const SizedBox(width: 6),
+                        IconButton(
+                          tooltip: '详细配置新字段',
+                          icon: Icon(
+                            Icons.tune_rounded,
+                            size: 20,
+                            color: cs.onSurfaceVariant,
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: _addSlotWithSheet,
+                        ),
+                        FilledButton(
+                          style: FilledButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                          ),
+                          onPressed: _quickAddSlot,
+                          child: const Text(
+                            '添加',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ),
                       ],
@@ -1008,8 +1006,10 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
   Widget _buildSlotRow(
     ColorScheme cs,
     int index,
-    Map<String, String> catalogNameById,
-  ) {
+    Map<String, String> catalogNameById, {
+    required Color pureCardBg,
+    required Color borderColor,
+  }) {
     final slot = _slots[index];
     final isSelected = _selectedSlots.contains(index);
     final tags = buildSlotDisplayTags(
@@ -1018,106 +1018,109 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
       catalogNameById: catalogNameById,
     );
 
-    return Container(
+    return Padding(
       key: ValueKey(slot.key),
-      decoration: BoxDecoration(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
         color: isSelected
-            ? cs.primaryContainer.withValues(alpha: 0.3)
-            : Colors.transparent,
-        border: index > 0
-            ? Border(
-                top: BorderSide(
-                  color: cs.outlineVariant.withValues(alpha: 0.32),
-                ),
-              )
-            : null,
-      ),
-      child: InkWell(
-        onTap: () {
-          if (_selectMode) {
+            ? cs.primaryContainer.withValues(alpha: 0.25)
+            : pureCardBg,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(
+            color: isSelected
+                ? cs.primary.withValues(alpha: 0.55)
+                : borderColor,
+          ),
+        ),
+        child: InkWell(
+          onTap: () {
+            if (_selectMode) {
+              setState(() {
+                if (!_selectedSlots.remove(index)) {
+                  _selectedSlots.add(index);
+                }
+              });
+            } else {
+              _editSlot(index);
+            }
+          },
+          onLongPress: () {
             setState(() {
-              if (!_selectedSlots.remove(index)) {
-                _selectedSlots.add(index);
-              }
+              _selectMode = true;
+              _selectedSlots.add(index);
             });
-          } else {
-            _editSlot(index);
-          }
-        },
-        onLongPress: () {
-          setState(() {
-            _selectMode = true;
-            _selectedSlots.add(index);
-          });
-        },
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 14, 8, 14),
-          child: Row(
-            children: [
-              if (_selectMode)
-                SizedBox(
-                  width: 30,
-                  height: 28,
-                  child: Checkbox(
-                    value: isSelected,
-                    visualDensity: VisualDensity.compact,
-                    onChanged: (_) {
-                      setState(() {
-                        if (!_selectedSlots.remove(index)) {
-                          _selectedSlots.add(index);
-                        }
-                      });
-                    },
-                  ),
-                )
-              else
-                Container(
-                  width: 28,
-                  height: 28,
-                  decoration: BoxDecoration(
-                    color: cs.primaryContainer.withValues(alpha: 0.45),
-                    shape: BoxShape.circle,
-                  ),
-                  alignment: Alignment.center,
-                  child: Text(
-                    '${index + 1}',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      color: cs.primary,
+          },
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 14, 8, 14),
+            child: Row(
+              children: [
+                if (_selectMode)
+                  SizedBox(
+                    width: 30,
+                    height: 28,
+                    child: Checkbox(
+                      value: isSelected,
+                      visualDensity: VisualDensity.compact,
+                      onChanged: (_) {
+                        setState(() {
+                          if (!_selectedSlots.remove(index)) {
+                            _selectedSlots.add(index);
+                          }
+                        });
+                      },
                     ),
-                  ),
-                ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Wrap(
-                  spacing: 6,
-                  runSpacing: 5,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(
-                      slot.label,
-                      style: const TextStyle(
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w500,
+                  )
+                else
+                  Container(
+                    width: 30,
+                    height: 30,
+                    decoration: BoxDecoration(
+                      color: cs.secondaryContainer.withValues(alpha: 0.8),
+                      shape: BoxShape.circle,
+                    ),
+                    alignment: Alignment.center,
+                    child: Text(
+                      '${index + 1}',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: cs.onSecondaryContainer,
                       ),
                     ),
-                    for (final t in tags) _buildMicroTag(cs, t),
-                  ],
-                ),
-              ),
-              ReorderableDragStartListener(
-                index: index,
-                child: Padding(
-                  padding: const EdgeInsets.all(6),
-                  child: Icon(
-                    Icons.drag_handle_rounded,
-                    size: 22,
-                    color: cs.onSurfaceVariant.withValues(alpha: 0.55),
+                  ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 5,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        slot.label,
+                        style: const TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      for (final t in tags) _buildMicroTag(cs, t),
+                    ],
                   ),
                 ),
-              ),
-            ],
+                ReorderableDragStartListener(
+                  index: index,
+                  child: Padding(
+                    padding: const EdgeInsets.all(6),
+                    child: Icon(
+                      Icons.drag_handle_rounded,
+                      size: 22,
+                      color: cs.onSurfaceVariant.withValues(alpha: 0.55),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -1218,13 +1221,16 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
   Widget _buildBottomAiBar(ColorScheme cs) {
     final session = _aiSession;
     final isSending = session?.isSending ?? false;
+    final barBg = Theme.of(context).brightness == Brightness.light
+        ? Colors.white
+        : cs.surfaceContainerLowest;
 
     return SafeArea(
       top: false,
       child: Container(
         padding: const EdgeInsets.fromLTRB(10, 7, 10, 8),
         decoration: BoxDecoration(
-          color: cs.surface,
+          color: barBg,
           border: Border(
             top: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.45)),
           ),

@@ -272,6 +272,11 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
               onTap: () => Navigator.pop(ctx, 'gallery'),
             ),
             ListTile(
+              leading: const Icon(Icons.upload_file_outlined),
+              title: const Text('导入文档 (PDF / Word / TXT)'),
+              onTap: () => Navigator.pop(ctx, 'document'),
+            ),
+            ListTile(
               leading: const Icon(Icons.content_paste_outlined),
               title: const Text('粘贴参考文本'),
               onTap: () => Navigator.pop(ctx, 'paste'),
@@ -287,6 +292,15 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
       await _captureCameraOcrAndAttach();
     } else if (choice == 'gallery') {
       await _pickGalleryOcrAndAttach();
+    } else if (choice == 'document') {
+      await _pickDocumentFilesAndParse();
+    }
+  }
+
+  Future<void> _pickDocumentFilesAndParse() async {
+    final paths = await AiDocumentPickerHelper.pickDocumentPaths();
+    if (paths.isNotEmpty) {
+      widget.controller.runDocumentFiles(paths);
     }
   }
 
@@ -435,6 +449,7 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
           title: job.title,
           subtitle: job.statusLabel,
           imagePaths: job.imagePaths,
+          fallbackIcon: job.fallbackIcon,
           isPending: job.isRunning,
           isFailed: job.isFailed,
           onTap: () => showAiAttachmentPreviewSheet(

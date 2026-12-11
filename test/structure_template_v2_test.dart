@@ -311,6 +311,24 @@ void main() {
       expect(job.statusLabel, '识别失败');
     });
 
+    test('PendingOcrJob supports document file parsing status & icons', () {
+      expect(AiDocumentPickerHelper.fileNameOf('/a/b/胃镜模板.docx'), '胃镜模板.docx');
+      expect(
+        AiDocumentPickerHelper.iconForPath('/a/b/入院记录.pdf'),
+        Icons.picture_as_pdf_outlined,
+      );
+      final docJob = PendingOcrJob(
+        id: 'd1',
+        title: '入院记录.pdf',
+        customStatus: '上传文件中…',
+      );
+      expect(docJob.statusLabel, '上传文件中…');
+      docJob.customStatus = '解析文档中…';
+      expect(docJob.statusLabel, '解析文档中…');
+      docJob.error = '请先配置文件解析服务';
+      expect(docJob.statusLabel, '解析失败');
+    });
+
     testWidgets('tapping attachment chip opens preview with recognized text & original photos tab',
         (tester) async {
       String? updatedText;

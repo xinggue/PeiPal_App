@@ -1,25 +1,41 @@
 import 'dart:io';
 
+import 'package:dio/dio.dart';
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:peipal/presentation/widgets/common/app_toast.dart';
 
-/// Represents an in-progress (or failed) OCR job displayed live inside the AI
-/// chat input composer box.
+import '../../../data/services/document_processing_service.dart';
+import '../../../data/services/media/document_parser_service.dart';
+import '../../../data/services/task/app_lifecycle_gate.dart';
+import '../../../domain/models/document_parser_provider.dart';
+import '../../../providers/document_parser_provider.dart';
+
+/// Represents an in-progress (or failed) OCR or document-parsing job displayed
+/// live inside the AI chat input composer box.
 class PendingOcrJob {
   final String id;
   final String title;
   final List<String> imagePaths;
   int currentPage;
   final int totalPages;
+  String? customStatus;
+  final IconData fallbackIcon;
+  final CancelToken? cancelToken;
   String? error;
 
   PendingOcrJob({
     required this.id,
     required this.title,
-    required this.imagePaths,
+    this.imagePaths = const [],
     this.currentPage = 1,
-    required this.totalPages,
+    this.totalPages = 1,
+    this.customStatus,
+    this.fallbackIcon = Icons.description_outlined,
+    this.cancelToken,
     this.error,
   });
 
@@ -27,9 +43,130 @@ class PendingOcrJob {
   bool get isRunning => error == null;
 
   String get statusLabel {
-    if (isFailed) return '识别失败';
+    if (isFailed) return imagePaths.isNotEmpty ? '识别失败' : '解析失败';
+    if (customStatus != null && customStatus!.isNotEmpty) return customStatus!;
     if (totalPages > 1) return '识别中 $currentPage/$totalPages';
     return '识别中…';
+  }
+}
+
+/// Shared file picker + document parser bridge reusing the app's existing
+/// [DocumentParserService] (local text) and [DocumentParserApi] (PDF/Word/Office).
+class AiDocumentPickerHelper {
+  static Future<List<String>> pickDocumentPaths() async {
+    final typeGroup = XTypeGroup(
+      label: '文档',
+      extensions: const <String>[
+        'pdf',
+        'docx',
+        'doc',
+        'ppt',
+        'pptx',
+        'xls',
+        'xlsx',
+        'wps',
+        'html',
+        'htm',
+        'txt',
+        'text',
+        'md',
+        'markdown',
+        'csv',
+        'json',
+      ],
+      uniformTypeIdentifiers: defaultTargetPlatform == TargetPlatform.iOS
+          ? const <String>[
+              'com.adobe.pdf',
+              'org.openxmlformats.wordprocessingml.document',
+              'com.microsoft.word.doc',
+              'org.openxmlformats.presentationml.presentation',
+              'com.microsoft.powerpoint.ppt',
+              'org.openxmlformats.spreadsheetml.sheet',
+              'com.microsoft.excel.xls',
+              'public.data',
+              'public.text',
+              'public.json',
+            ]
+          : null,
+    );
+    final files = await openFiles(acceptedTypeGroups: <XTypeGroup>[typeGroup]);
+    return files.map((f) => f.path).where((p) => p.isNotEmpty).toList();
+  }
+
+  static String fileNameOf(String path) {
+    final normalized = path.replaceAll('\\', '/');
+    final idx = normalized.lastIndexOf('/');
+    final name = idx >= 0 ? normalized.substring(idx + 1) : normalized;
+    return name.trim().isEmpty ? '文档' : name.trim();
+  }
+
+  static IconData iconForPath(String path) {
+    final ext = DocumentParserProviderConfig.extension(path);
+    return switch (ext) {
+      'pdf' => Icons.picture_as_pdf_outlined,
+      'doc' || 'docx' || 'wps' => Icons.description_outlined,
+      'xls' || 'xlsx' || 'csv' => Icons.table_chart_outlined,
+      'ppt' || 'pptx' => Icons.slideshow_outlined,
+      _ => Icons.article_outlined,
+    };
+  }
+
+  /// Validates and parses one document file (local text or cloud PDF/Office),
+  /// reporting live stage labels via [onStatus].
+  static Future<String> parseDocumentFile(
+    WidgetRef ref,
+    String path, {
+    required CancelToken cancelToken,
+    required void Function(String status) onStatus,
+  }) async {
+    final local = DocumentParserProviderConfig.isLocalFile(path);
+    if (local) {
+      onStatus('读取文件中…');
+      await DocumentProcessingService.validateFile(path, null);
+      return (await DocumentParserService.parseFileText(path)).trim();
+    }
+
+    await ref.read(documentParserProvider.notifier).ready;
+    final settings = ref.read(documentParserProvider).valueOrNull;
+    final config = settings?.activeProvider;
+    await DocumentProcessingService.validateFile(path, config);
+
+    onStatus('上传文件中…');
+    final api = ref.read(documentParserApiProvider);
+    String? remoteTaskId;
+    var bgResumeCount = 0;
+    const maxBgResumes = 3;
+
+    while (true) {
+      if (cancelToken.isCancelled) throw cancelToken.cancelError!;
+      final requestStartGen = AppLifecycleGate.instance.backgroundGeneration;
+      try {
+        final result = await api.parse(
+          config!,
+          path,
+          cancelToken: cancelToken,
+          remoteTaskId: remoteTaskId,
+          onTaskCreated: (id) async {
+            remoteTaskId = id;
+            onStatus('解析文档中…');
+          },
+        );
+        return result.text.trim();
+      } catch (e) {
+        if (!cancelToken.isCancelled &&
+            AppLifecycleGate.instance.shouldAutoResume(e, requestStartGen) &&
+            bgResumeCount < maxBgResumes) {
+          bgResumeCount++;
+          onStatus('切回前台继续…');
+          await AppLifecycleGate.instance
+              .waitUntilForeground(cancelToken: cancelToken);
+          onStatus(remoteTaskId != null ? '解析文档中…' : '上传文件中…');
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+          continue;
+        }
+        rethrow;
+      }
+    }
   }
 }
 

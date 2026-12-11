@@ -109,6 +109,11 @@ class _StructureAiChatSheetState extends ConsumerState<StructureAiChatSheet> {
               onTap: () => Navigator.pop(ctx, 'gallery'),
             ),
             ListTile(
+              leading: const Icon(Icons.upload_file_outlined),
+              title: const Text('导入文档 (PDF / Word / TXT)'),
+              onTap: () => Navigator.pop(ctx, 'document'),
+            ),
+            ListTile(
               leading: const Icon(Icons.content_paste_outlined),
               title: const Text('粘贴表单或文书文本'),
               onTap: () => Navigator.pop(ctx, 'paste'),
@@ -124,6 +129,15 @@ class _StructureAiChatSheetState extends ConsumerState<StructureAiChatSheet> {
       await _captureCameraOcrAndAttach();
     } else if (choice == 'gallery') {
       await _pickGalleryOcrAndAttach();
+    } else if (choice == 'document') {
+      await _pickDocumentFilesAndParse();
+    }
+  }
+
+  Future<void> _pickDocumentFilesAndParse() async {
+    final paths = await AiDocumentPickerHelper.pickDocumentPaths();
+    if (paths.isNotEmpty) {
+      widget.controller.runDocumentFiles(paths);
     }
   }
 
@@ -211,6 +225,7 @@ class _StructureAiChatSheetState extends ConsumerState<StructureAiChatSheet> {
           title: job.title,
           subtitle: job.statusLabel,
           imagePaths: job.imagePaths,
+          fallbackIcon: job.fallbackIcon,
           isPending: job.isRunning,
           isFailed: job.isFailed,
           onTap: () => showAiAttachmentPreviewSheet(
@@ -609,16 +624,33 @@ class _StructureAiChatSheetState extends ConsumerState<StructureAiChatSheet> {
           children: [
             Expanded(
               child: OutlinedButton.icon(
-                icon: const Icon(Icons.camera_alt_outlined, size: 17),
-                label: const Text('拍表单识别', style: TextStyle(fontSize: 13)),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                ),
+                icon: const Icon(Icons.camera_alt_outlined, size: 16),
+                label: const Text('拍表单', style: TextStyle(fontSize: 12.5)),
                 onPressed: _captureCameraOcrAndAttach,
               ),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: 8),
             Expanded(
               child: OutlinedButton.icon(
-                icon: const Icon(Icons.content_paste_outlined, size: 17),
-                label: const Text('粘贴文本', style: TextStyle(fontSize: 13)),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                ),
+                icon: const Icon(Icons.upload_file_outlined, size: 16),
+                label: const Text('导文档', style: TextStyle(fontSize: 12.5)),
+                onPressed: _pickDocumentFilesAndParse,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                ),
+                icon: const Icon(Icons.content_paste_outlined, size: 16),
+                label: const Text('贴文本', style: TextStyle(fontSize: 12.5)),
                 onPressed: _addPastedTextAttachment,
               ),
             ),

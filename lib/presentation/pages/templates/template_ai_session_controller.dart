@@ -100,8 +100,83 @@ class TemplateAiSessionController extends ChangeNotifier {
 
   void dismissPendingOcr(String id) {
     _dismissedOcrIds.add(id);
+    for (final j in _pendingOcrs) {
+      if (j.id == id) j.cancelToken?.cancel('已取消解析');
+    }
     _pendingOcrs.removeWhere((j) => j.id == id);
     _safeNotify();
+  }
+
+  /// Parses selected document files (PDF / Word / Office / TXT / MD) inside
+  /// the session lifecycle with live status inside the composer.
+  Future<void> runDocumentFiles(List<String> filePaths) async {
+    final jobs = <({PendingOcrJob job, String path})>[];
+    for (var i = 0; i < filePaths.length; i++) {
+      final path = filePaths[i];
+      if (path.trim().isEmpty) continue;
+      final token = CancelToken();
+      final job = PendingOcrJob(
+        id: 'doc_${DateTime.now().microsecondsSinceEpoch}_$i',
+        title: AiDocumentPickerHelper.fileNameOf(path),
+        customStatus: '准备解析…',
+        fallbackIcon: AiDocumentPickerHelper.iconForPath(path),
+        cancelToken: token,
+      );
+      jobs.add((job: job, path: path));
+      _pendingOcrs.add(job);
+    }
+    if (jobs.isEmpty) return;
+    _safeNotify();
+
+    for (final entry in jobs) {
+      final job = entry.job;
+      if (_disposed || _dismissedOcrIds.contains(job.id)) continue;
+      try {
+        final text = await AiDocumentPickerHelper.parseDocumentFile(
+          ref,
+          entry.path,
+          cancelToken: job.cancelToken!,
+          onStatus: (status) {
+            if (_disposed || _dismissedOcrIds.contains(job.id)) return;
+            job.customStatus = status;
+            _safeNotify();
+          },
+        );
+        if (_disposed || _dismissedOcrIds.contains(job.id)) continue;
+        _pendingOcrs.removeWhere((j) => j.id == job.id);
+        if (text.isEmpty) {
+          onToast?.call('「${job.title}」未提取到文字');
+        } else {
+          addAttachment(
+            TextSampleAttachment(
+              id: job.id,
+              title: job.title,
+              text: text,
+            ),
+          );
+        }
+        _safeNotify();
+      } on DioException catch (e) {
+        if (_disposed ||
+            _dismissedOcrIds.contains(job.id) ||
+            e.type == DioExceptionType.cancel) {
+          continue;
+        }
+        job.error = e.message ?? '$e';
+        _safeNotify();
+        onToast?.call('「${job.title}」解析失败: ${job.error}');
+      } on FormatException catch (e) {
+        if (_disposed || _dismissedOcrIds.contains(job.id)) continue;
+        job.error = e.message;
+        _safeNotify();
+        onToast?.call(e.message);
+      } catch (e) {
+        if (_disposed || _dismissedOcrIds.contains(job.id)) continue;
+        job.error = '$e';
+        _safeNotify();
+        onToast?.call('「${job.title}」解析失败: $e');
+      }
+    }
   }
 
   /// Runs OCR for collated multi-page documents inside the session lifecycle so
@@ -352,6 +427,9 @@ class TemplateAiSessionController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _cancelToken?.cancel();
+    for (final j in _pendingOcrs) {
+      j.cancelToken?.cancel();
+    }
     inputCtrl.dispose();
     super.dispose();
   }
