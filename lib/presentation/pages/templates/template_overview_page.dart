@@ -36,11 +36,6 @@ class TemplateOverviewPage extends ConsumerStatefulWidget {
 }
 
 class _TemplateOverviewPageState extends ConsumerState<TemplateOverviewPage> {
-  static const _structureAccent = Color(0xff4167ad);
-  static const _pipelineAccent = Color(0xff8a5a87);
-  static const _typingAccent = Color(0xff6264a6);
-  static const _contentAccent = Color(0xff267d77);
-
   bool _pipelineExpanded = false;
   bool _typingExpanded = false;
   bool _contentExpanded = true;
@@ -223,21 +218,21 @@ class _TemplateOverviewPageState extends ConsumerState<TemplateOverviewPage> {
               ),
               const SizedBox(height: 20),
 
-              // 2. Flowing fields block (HubContentPreview style)
+              // 2. Flowing fields block (unified neutral theme surface)
               Text(
                 '字段 (${slots.length})',
                 style: theme.textTheme.titleSmall?.copyWith(
                   fontWeight: FontWeight.w500,
-                  color: _structureAccent,
+                  color: cs.primary,
                 ),
               ),
               const SizedBox(height: 9),
               Container(
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
-                  color: _structureAccent.withValues(alpha: 0.045),
+                  color: cs.surfaceContainerLow,
                   border: Border.all(
-                    color: theme.dividerColor.withValues(alpha: 0.14),
+                    color: cs.outlineVariant.withValues(alpha: 0.45),
                   ),
                   borderRadius: BorderRadius.circular(10),
                 ),
@@ -257,7 +252,7 @@ class _TemplateOverviewPageState extends ConsumerState<TemplateOverviewPage> {
               ),
               const SizedBox(height: 14),
 
-              // 3. Action pair directly under fields (replaces "查看完整内容")
+              // 3. Action pair directly under fields (matches editor button theme)
               Row(
                 children: [
                   Expanded(
@@ -267,9 +262,6 @@ class _TemplateOverviewPageState extends ConsumerState<TemplateOverviewPage> {
                       ),
                       style: FilledButton.styleFrom(
                         minimumSize: const Size.fromHeight(46),
-                        backgroundColor:
-                            _structureAccent.withValues(alpha: 0.11),
-                        foregroundColor: _structureAccent,
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(10),
                         ),
@@ -285,8 +277,6 @@ class _TemplateOverviewPageState extends ConsumerState<TemplateOverviewPage> {
                           context.push('/templates/${template.id}/edit'),
                       style: FilledButton.styleFrom(
                         minimumSize: const Size.fromHeight(46),
-                        backgroundColor: _structureAccent,
-                        foregroundColor: Colors.white,
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(10),
                         ),
@@ -297,13 +287,13 @@ class _TemplateOverviewPageState extends ConsumerState<TemplateOverviewPage> {
                   ),
                 ],
               ),
-              const SizedBox(height: 22),
+              const SizedBox(height: 20),
 
               // 4. Collapsible section 1: 解析流程 (default collapsed)
               _CollapsiblePreviewSection(
+                icon: Icons.account_tree_outlined,
                 title: '解析流程',
                 summary: _pipelineSummary(template),
-                accent: _pipelineAccent,
                 expanded: _pipelineExpanded,
                 onToggle: () =>
                     setState(() => _pipelineExpanded = !_pipelineExpanded),
@@ -314,13 +304,13 @@ class _TemplateOverviewPageState extends ConsumerState<TemplateOverviewPage> {
                   labelsByKey,
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
 
               // 5. Collapsible section 2: 输入方案 (default collapsed)
               _CollapsiblePreviewSection(
+                icon: Icons.keyboard_outlined,
                 title: '输入方案',
                 summary: '${template.typingProfiles.length} 套',
-                accent: _typingAccent,
                 expanded: _typingExpanded,
                 onToggle: () =>
                     setState(() => _typingExpanded = !_typingExpanded),
@@ -331,13 +321,13 @@ class _TemplateOverviewPageState extends ConsumerState<TemplateOverviewPage> {
                   labelsByKey,
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
 
               // 6. Collapsible section 3: 内容模板 (default expanded)
               _CollapsiblePreviewSection(
+                icon: Icons.article_outlined,
                 title: '内容模板',
                 summary: '${cts.length} 份',
-                accent: _contentAccent,
                 expanded: _contentExpanded,
                 onToggle: () =>
                     setState(() => _contentExpanded = !_contentExpanded),
@@ -405,7 +395,7 @@ class _TemplateOverviewPageState extends ConsumerState<TemplateOverviewPage> {
           alignment: Alignment.centerRight,
           child: TextButton.icon(
             style: TextButton.styleFrom(
-              foregroundColor: _pipelineAccent,
+              foregroundColor: cs.primary,
               visualDensity: VisualDensity.compact,
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               minimumSize: Size.zero,
@@ -446,7 +436,7 @@ class _TemplateOverviewPageState extends ConsumerState<TemplateOverviewPage> {
           if (i > 0)
             Divider(
               height: 16,
-              color: theme.dividerColor.withValues(alpha: 0.14),
+              color: cs.outlineVariant.withValues(alpha: 0.35),
             ),
           InkWell(
             borderRadius: BorderRadius.circular(8),
@@ -555,7 +545,7 @@ class _TemplateOverviewPageState extends ConsumerState<TemplateOverviewPage> {
           if (i > 0)
             Divider(
               height: 1,
-              color: theme.dividerColor.withValues(alpha: 0.14),
+              color: cs.outlineVariant.withValues(alpha: 0.35),
             ),
           InkWell(
             borderRadius: BorderRadius.circular(8),
@@ -566,10 +556,10 @@ class _TemplateOverviewPageState extends ConsumerState<TemplateOverviewPage> {
               padding: const EdgeInsets.symmetric(vertical: 6),
               child: Row(
                 children: [
-                  const Icon(
+                  Icon(
                     Icons.article_outlined,
                     size: 18,
-                    color: _contentAccent,
+                    color: cs.primary,
                   ),
                   const SizedBox(width: 10),
                   Expanded(
@@ -606,17 +596,17 @@ class _TemplateOverviewPageState extends ConsumerState<TemplateOverviewPage> {
 }
 
 class _CollapsiblePreviewSection extends StatelessWidget {
+  final IconData icon;
   final String title;
   final String summary;
-  final Color accent;
   final bool expanded;
   final VoidCallback onToggle;
   final Widget child;
 
   const _CollapsiblePreviewSection({
+    required this.icon,
     required this.title,
     required this.summary,
-    required this.accent,
     required this.expanded,
     required this.onToggle,
     required this.child,
@@ -628,12 +618,12 @@ class _CollapsiblePreviewSection extends StatelessWidget {
     final cs = theme.colorScheme;
 
     return Material(
-      color: accent.withValues(alpha: 0.045),
+      color: cs.surfaceContainerLow,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(12),
         side: BorderSide(
-          color: theme.dividerColor.withValues(alpha: 0.14),
+          color: cs.outlineVariant.withValues(alpha: 0.45),
         ),
       ),
       child: Column(
@@ -645,11 +635,13 @@ class _CollapsiblePreviewSection extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
               child: Row(
                 children: [
+                  Icon(icon, size: 18, color: cs.onSurfaceVariant),
+                  const SizedBox(width: 9),
                   Text(
                     title,
                     style: theme.textTheme.titleSmall?.copyWith(
                       fontWeight: FontWeight.w500,
-                      color: accent,
+                      color: cs.onSurface,
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -679,7 +671,7 @@ class _CollapsiblePreviewSection extends StatelessWidget {
           if (expanded) ...[
             Divider(
               height: 1,
-              color: theme.dividerColor.withValues(alpha: 0.14),
+              color: cs.outlineVariant.withValues(alpha: 0.35),
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
