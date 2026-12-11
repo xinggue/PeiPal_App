@@ -21,7 +21,6 @@ class _DocsHubPageState extends ConsumerState<DocsHubPage> {
   Widget build(BuildContext context) {
     final templatesAsync = ref.watch(templatesProvider);
     final templates = templatesAsync.valueOrNull ?? const <Template>[];
-    final totalSlots = templates.fold<int>(0, (sum, t) => sum + t.slots.length);
     final favEntries = ref.watch(favoriteDiagnosesProvider).valueOrNull ?? [];
     final blockPresets = ref.watch(typingBlockPresetsProvider);
 
@@ -74,7 +73,95 @@ class _DocsHubPageState extends ConsumerState<DocsHubPage> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
         children: [
-          // 上半区：文书一览
+          // 上半区：文书管理（3×2 快捷按钮）
+          Text(
+            '文书管理',
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: colorScheme.primary,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: _PortalTile(
+                  icon: Icons.schema_outlined,
+                  iconBg: colorScheme.primaryContainer,
+                  iconColor: colorScheme.onPrimaryContainer,
+                  title: '文书类型',
+                  badgeText: templates.isEmpty ? null : '${templates.length}',
+                  onTap: () => context.push('/templates'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _PortalTile(
+                  icon: Icons.folder_special_rounded,
+                  iconBg: Colors.amber.shade100,
+                  iconColor: Colors.amber.shade900,
+                  title: '内容模板',
+                  badgeText: (totalContentTemplates == null ||
+                          totalContentTemplates == 0)
+                      ? null
+                      : '$totalContentTemplates',
+                  onTap: () => context.push('/content-templates'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _PortalTile(
+                  icon: Icons.bookmark_outline_rounded,
+                  iconBg: Colors.teal.shade100,
+                  iconColor: Colors.teal.shade900,
+                  title: '标准词条库',
+                  badgeText: favEntries.isEmpty ? null : '${favEntries.length}',
+                  onTap: () => context.push('/diagnoses'),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: _PortalTile(
+                  icon: Icons.cloud_outlined,
+                  iconBg: Colors.indigo.shade100,
+                  iconColor: Colors.indigo.shade900,
+                  title: '在线模板广场',
+                  onTap: () => context.push('/hub'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _PortalTile(
+                  icon: Icons.auto_fix_high_rounded,
+                  iconBg: Colors.deepOrange.shade100,
+                  iconColor: Colors.deepOrange.shade900,
+                  title: '快捷动作预设',
+                  badgeText:
+                      blockPresets.isEmpty ? null : '${blockPresets.length}',
+                  onTap: () => context.push('/typing-presets'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _PortalTile(
+                  icon: Icons.import_export_rounded,
+                  iconBg: Colors.purple.shade100,
+                  iconColor: Colors.purple.shade900,
+                  title: '导入与导出中心',
+                  onTap: () => context.push('/settings/backup'),
+                ),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 18),
+
+          // 下半区：文书一览
           Row(
             children: [
               Text(
@@ -146,74 +233,6 @@ class _DocsHubPageState extends ConsumerState<DocsHubPage> {
               ),
               const SizedBox(height: 12),
             ],
-
-          const SizedBox(height: 8),
-
-          // 下半区：文书管理
-          Text(
-            '文书管理',
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: colorScheme.primary,
-            ),
-          ),
-          const SizedBox(height: 8),
-          _PortalCard(
-            icon: Icons.schema_outlined,
-            iconBg: colorScheme.primaryContainer,
-            iconColor: colorScheme.onPrimaryContainer,
-            title: '文书类型',
-            countText: templates.isEmpty
-                ? null
-                : '${templates.length} 个类型 · $totalSlots 个字段',
-            onTap: () => context.push('/templates'),
-          ),
-          const SizedBox(height: 12),
-          _PortalCard(
-            icon: Icons.folder_special_rounded,
-            iconBg: Colors.amber.shade100,
-            iconColor: Colors.amber.shade900,
-            title: '内容模板',
-            countText: totalContentTemplates == null
-                ? null
-                : '$totalContentTemplates 份',
-            onTap: () => context.push('/content-templates'),
-          ),
-          const SizedBox(height: 12),
-          _PortalCard(
-            icon: Icons.bookmark_outline_rounded,
-            iconBg: Colors.teal.shade100,
-            iconColor: Colors.teal.shade900,
-            title: '标准词条库',
-            countText: favEntries.isEmpty ? null : '${favEntries.length} 条收藏',
-            onTap: () => context.push('/diagnoses'),
-          ),
-          const SizedBox(height: 12),
-          _PortalCard(
-            icon: Icons.cloud_outlined,
-            iconBg: Colors.indigo.shade100,
-            iconColor: Colors.indigo.shade900,
-            title: '在线模板广场',
-            onTap: () => context.push('/hub'),
-          ),
-          const SizedBox(height: 12),
-          _PortalCard(
-            icon: Icons.auto_fix_high_rounded,
-            iconBg: Colors.deepOrange.shade100,
-            iconColor: Colors.deepOrange.shade900,
-            title: '快捷动作预设',
-            countText: '${blockPresets.length} 套',
-            onTap: () => context.push('/typing-presets'),
-          ),
-          const SizedBox(height: 12),
-          _PortalCard(
-            icon: Icons.import_export_rounded,
-            iconBg: Colors.purple.shade100,
-            iconColor: Colors.purple.shade900,
-            title: '导入与导出中心',
-            onTap: () => context.push('/settings/backup'),
-          ),
         ],
       ),
     );
@@ -509,20 +528,20 @@ class _ContentTemplateSubRow extends ConsumerWidget {
   }
 }
 
-class _PortalCard extends StatelessWidget {
+class _PortalTile extends StatelessWidget {
   final IconData icon;
   final Color iconBg;
   final Color iconColor;
   final String title;
-  final String? countText;
+  final String? badgeText;
   final VoidCallback onTap;
 
-  const _PortalCard({
+  const _PortalTile({
     required this.icon,
     required this.iconBg,
     required this.iconColor,
     required this.title,
-    this.countText,
+    this.badgeText,
     required this.onTap,
   });
 
@@ -542,51 +561,52 @@ class _PortalCard extends StatelessWidget {
       ),
       child: InkWell(
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 6, 14),
-          child: Row(
-            children: [
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  color: iconBg,
-                  borderRadius: BorderRadius.circular(11),
+        child: Stack(
+          children: [
+            Center(
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 6, vertical: 16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 48,
+                      height: 48,
+                      decoration: BoxDecoration(
+                        color: iconBg,
+                        borderRadius: BorderRadius.circular(13),
+                      ),
+                      child: Icon(icon, color: iconColor, size: 26),
+                    ),
+                    const SizedBox(height: 9),
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w500,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ],
                 ),
-                child: Icon(icon, color: iconColor, size: 22),
               ),
-              const SizedBox(width: 14),
-              Expanded(
+            ),
+            if (badgeText != null)
+              Positioned(
+                top: 7,
+                right: 9,
                 child: Text(
-                  title,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w600,
-                    fontSize: 15.5,
-                  ),
-                ),
-              ),
-              if (countText != null) ...[
-                Text(
-                  countText!,
+                  badgeText!,
                   style: TextStyle(
-                    fontSize: 12.5,
-                    color: colorScheme.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(width: 2),
-              ],
-              SizedBox(
-                width: 40,
-                child: Center(
-                  child: Icon(
-                    Icons.chevron_right_rounded,
-                    color: colorScheme.onSurfaceVariant.withValues(alpha: 0.65),
-                    size: 22,
+                    fontSize: 11,
+                    color: colorScheme.onSurfaceVariant.withValues(alpha: 0.75),
                   ),
                 ),
               ),
-            ],
-          ),
+          ],
         ),
       ),
     );

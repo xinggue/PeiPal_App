@@ -171,19 +171,29 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 1. 顶部操作为「新建文书 + ⋮」（无裸下载图标），上下半区「文书一览」与「文书管理」分区标题清晰，顺序正确
+      // 1. 顶部操作为「新建文书 + ⋮」（无裸下载图标），上半区为 3×2 文书管理快捷按钮，下半区为文书一览
       expect(find.byIcon(Icons.download), findsNothing);
       expect(find.text('新建文书'), findsOneWidget);
       expect(find.text('新建'), findsNothing);
-      expect(find.text('文书一览'), findsOneWidget);
       expect(find.text('文书管理'), findsOneWidget);
+      expect(find.text('文书一览'), findsOneWidget);
+      final manageY = tester.getTopLeft(find.text('文书管理')).dy;
+      final row1Y = tester.getTopLeft(find.text('文书类型')).dy;
+      final row1MidY = tester.getTopLeft(find.text('内容模板')).dy;
+      final row1RightY = tester.getTopLeft(find.text('标准词条库')).dy;
+      final row2Y = tester.getTopLeft(find.text('在线模板广场')).dy;
+      final row2MidY = tester.getTopLeft(find.text('快捷动作预设')).dy;
+      final row2RightY = tester.getTopLeft(find.text('导入与导出中心')).dy;
       final overviewY = tester.getTopLeft(find.text('文书一览')).dy;
       final docY = tester.getTopLeft(find.text('门诊病历')).dy;
-      final manageY = tester.getTopLeft(find.text('文书管理')).dy;
-      final portalY = tester.getTopLeft(find.text('文书类型')).dy;
+      expect(manageY, lessThan(row1Y));
+      expect(row1Y, row1MidY);
+      expect(row1Y, row1RightY);
+      expect(row1Y, lessThan(row2Y));
+      expect(row2Y, row2MidY);
+      expect(row2Y, row2RightY);
+      expect(row2Y, lessThan(overviewY));
       expect(overviewY, lessThan(docY));
-      expect(docY, lessThan(manageY));
-      expect(manageY, lessThan(portalY));
 
       // 2. 文书类型小字仅显示字段数量，不显示输入方案数；内容模板带「内容模板：」前缀且无已填比例
       expect(find.text('2 个字段'), findsOneWidget);
@@ -193,7 +203,7 @@ void main() {
       expect(find.text('1/2'), findsNothing);
       expect(find.text('新建内容模板'), findsOneWidget);
 
-      // 3. AppBar 右上角 1 个 ⋮ + 2 张文书类型卡片 + 1 条内容模板子行均有三点菜单按钮，卡片/子行 ⋮ 与文书管理右箭头水平居中对齐
+      // 3. AppBar 右上角 1 个 ⋮ + 2 张文书类型卡片 + 1 条内容模板子行均有三点菜单按钮，且卡片/子行 ⋮ 水平居中对齐
       expect(find.byIcon(Icons.more_vert), findsNWidgets(4));
       expect(find.byIcon(Icons.add_circle_outline), findsNothing);
       final appBarMore = find.descendant(
@@ -208,10 +218,7 @@ void main() {
       expect(bodyMores, findsNWidgets(3));
       final moreCenterX = tester.getCenter(bodyMores.first).dx;
       final subMoreCenterX = tester.getCenter(bodyMores.at(1)).dx;
-      final portalChevronX =
-          tester.getCenter(find.byIcon(Icons.chevron_right_rounded).first).dx;
       expect(subMoreCenterX, moreCenterX);
-      expect(portalChevronX, moreCenterX);
 
       // 3b. 顶栏 ⋮ 菜单包含导入模板与快捷跳转
       await tester.tap(appBarMore);
@@ -391,6 +398,12 @@ void main() {
         initialLocation: '/templates/t1/edit',
         routes: [
           GoRoute(path: '/', builder: (_, _) => const Scaffold(body: Text('HOME'))),
+          GoRoute(
+            path: '/templates/:id/overview',
+            builder: (_, s) => Scaffold(
+              body: Text('TEMPLATE_OVERVIEW:${s.pathParameters['id']}'),
+            ),
+          ),
           GoRoute(
             path: '/templates/:id/edit',
             builder: (_, s) => TemplateEditorPage(templateId: s.pathParameters['id']),
