@@ -641,7 +641,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                   if (!isAiRestricted && _aiSession != null) ...[
                     AiAssistantHeroCard(
                       title: 'AI 字段助手',
-                      defaultSubtitle: '拍照、选文件或对话提取字段',
+                      defaultSubtitle: '拍照、发送文件或对话提取字段',
                       isSending: _aiSession!.isSending,
                       statusText: _liveAiStatusText(),
                       turnCount: _aiSession!.userTurnCount,
@@ -1228,7 +1228,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
         ? _liveAiStatusText()
         : (turnCount > 0
             ? '继续与 AI 对话提取字段（已对话 $turnCount 轮）'
-            : 'AI 字段助手：拍照、选文件或对话提取字段');
+            : 'AI 字段助手：拍照、发送文件或对话提取字段');
 
     return SafeArea(
       top: false,

@@ -3,22 +3,25 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
-import '../../../domain/models/catalog_definition.dart';
 import '../../../domain/models/content_template.dart';
 import '../../../domain/models/pipeline_graph.dart';
-import '../../../domain/models/structure_field_summary.dart';
 import '../../../domain/models/template.dart';
+import '../../../domain/models/typing_action_block.dart';
+import '../../../domain/models/typing_profile.dart';
 import '../../../providers/providers.dart';
-import '../../widgets/common/app_sheet.dart';
 import 'pipeline_editor_page.dart';
 import 'template_actions_sheet.dart';
 import 'typing_flow_page.dart';
 
-/// Hub-style preview/overview page for a local document type (文书类型).
+/// Hub-inspired preview/overview page for a local document type (文书类型).
 ///
-/// Opened from `DocsHubPage` (`文书一览`) before entering the full editor so
-/// users can inspect fields, pipeline, typing flows, and linked content
-/// templates, or jump straight into editing / creating a content template.
+/// Intentionally distinct from [TemplateEditorPage]:
+/// - Flowing paragraph block of all fields (matching HubDetailSheet)
+/// - Prominent side-by-side 「新建内容模板」 + 「编辑文书类型」 buttons right below
+/// - Three collapsible preview sections:
+///   1. 解析流程 (collapsed by default)
+///   2. 输入方案 (collapsed by default)
+///   3. 内容模板 (expanded by default)
 class TemplateOverviewPage extends ConsumerStatefulWidget {
   final String templateId;
 
@@ -33,15 +36,21 @@ class TemplateOverviewPage extends ConsumerStatefulWidget {
 }
 
 class _TemplateOverviewPageState extends ConsumerState<TemplateOverviewPage> {
-  static const int _initialFieldLimit = 12;
-  bool _showAllFields = false;
+  static const _structureAccent = Color(0xff4167ad);
+  static const _pipelineAccent = Color(0xff8a5a87);
+  static const _typingAccent = Color(0xff6264a6);
+  static const _contentAccent = Color(0xff267d77);
+
+  bool _pipelineExpanded = false;
+  bool _typingExpanded = false;
+  bool _contentExpanded = true;
 
   String _pipelineSummary(Template template) {
     final g = template.pipeline;
-    if (g.nodes.isEmpty) return '单阶段 (默认)';
+    if (g.nodes.isEmpty) return '单阶段';
     final steps = g.computeTopologicalSteps(template.slots);
-    if (steps.isEmpty) return '单阶段 (默认)';
-    if (steps.length == 1 && g.edges.isEmpty) return '单阶段 (默认)';
+    if (steps.isEmpty) return '单阶段';
+    if (steps.length == 1 && g.edges.isEmpty) return '单阶段';
     return '${steps.length} 阶段 · ${g.edges.length} 连线';
   }
 
@@ -75,7 +84,11 @@ class _TemplateOverviewPageState extends ConsumerState<TemplateOverviewPage> {
     );
   }
 
-  void _openTypingFlowPreview(BuildContext context, Template template) {
+  void _openTypingFlowPreview(
+    BuildContext context,
+    Template template, {
+    String? initialProfileId,
+  }) {
     Navigator.push<void>(
       context,
       MaterialPageRoute(
@@ -84,124 +97,48 @@ class _TemplateOverviewPageState extends ConsumerState<TemplateOverviewPage> {
           slots: List.unmodifiable(template.sortedSlots),
           initialProfiles: template.typingProfiles,
           readOnly: true,
+          initialProfileId: initialProfileId,
         ),
       ),
     );
   }
 
-  void _showSlotDetailSheet(
-    BuildContext context,
-    TemplateSlot slot,
-    List<TemplateSlot> allSlots,
-    Map<String, String> catalogNameById,
+  List<String> _summarizeProfileSteps(
+    TypingProfile profile,
+    List<TemplateSlot> slots,
+    Map<String, String> labelsByKey,
   ) {
-    final typeLabel = switch (slot.type) {
-      SlotType.dropdown || SlotType.typedChoice => '单选',
-      SlotType.checkbox => '多选',
-      SlotType.date => '日期',
-      SlotType.text || SlotType.multiline => '文本',
-    };
-    final rows = <(String, String)>[
-      ('题型', typeLabel),
-      if (slot.defaultValue != null && slot.defaultValue!.trim().isNotEmpty)
-        ('默认值', slot.defaultValue!.trim()),
-      if (slot.options != null && slot.options!.isNotEmpty)
-        ('选项', slot.options!.join('、')),
-      if (slot.catalogType != null && slot.catalogType!.trim().isNotEmpty)
-        ('关联词库', catalogNameById[slot.catalogType] ?? slot.catalogType!),
-      if (slot.preKeys.isNotEmpty) ('输入前按键', slot.preKeys.join(' ')),
-      if (slot.postKeys.isNotEmpty) ('输入后按键', slot.postKeys.join(' ')),
-      if (slot.condition != null) ...[
-        (
-          '依赖条件',
-          () {
-            final c = slot.condition!;
-            final fieldLabel = allSlots
-                    .where((s) => s.key == c.field)
-                    .map((s) => s.label)
-                    .firstOrNull ??
-                c.field;
-            final opLabel = switch (c.operator) {
-              ConditionOperator.equals => '等于',
-              ConditionOperator.notEquals => '不等于',
-              ConditionOperator.contains => '包含',
-              ConditionOperator.notEmpty => '非空',
-              ConditionOperator.isEmpty => '为空',
-              ConditionOperator.greaterThan => '大于',
-              ConditionOperator.lessThan => '小于',
-              ConditionOperator.inList => '属于',
-            };
-            final rhs = c.valueList?.isNotEmpty == true
-                ? c.valueList!.join('、')
-                : (c.value ?? '');
-            return '$fieldLabel $opLabel $rhs'.trim();
-          }(),
-        ),
-      ],
-    ];
+    final out = <String>[];
+    void collect(List<TypingActionBlock> blocks) {
+      for (final b in blocks) {
+        if (out.length >= 6) return;
+        final title = switch (b) {
+          FieldInputBlock() => '录入${labelsByKey[b.fieldKey] ?? b.fieldKey}',
+          KeyComboBlock() => b.combo,
+          LiteralTextBlock() => b.text,
+          DelayBlock() => '等待 ${b.durationMs}ms',
+          RhythmActionBlock() => b.presetName,
+          CurrentItemBlock() => '当前条目',
+          ForEachBlock() => '逐项录入${labelsByKey[b.fieldKey] ?? b.fieldKey}',
+          GroupBlock() => b.name,
+          _ => '步骤',
+        };
+        if (title.trim().isNotEmpty) out.add(title.trim());
+        if (b is GroupBlock) collect(b.blocks);
+        if (b is ForEachBlock) collect(b.subBlocks);
+      }
+    }
 
-    showAppSheet<void>(
-      context: context,
-      builder: (ctx) {
-        final cs = Theme.of(ctx).colorScheme;
-        return SafeArea(
-          top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 18),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  slot.label,
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                for (final (k, v) in rows)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        SizedBox(
-                          width: 78,
-                          child: Text(
-                            k,
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: cs.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
-                        Expanded(
-                          child: SelectableText(
-                            v,
-                            style: const TextStyle(fontSize: 13.5, height: 1.45),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
+    collect(profile.effectiveBlocks(slots));
+    return out;
   }
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
     final templatesAsync = ref.watch(templatesProvider);
     final ctsAsync = ref.watch(contentTemplatesProvider(widget.templateId));
-    final catalogs = (ref.watch(catalogsProvider).valueOrNull ??
-            const <CatalogDefinition>[])
-        .toList();
-    final catalogNameById = {for (final c in catalogs) c.id: c.name};
 
     return templatesAsync.when(
       loading: () => Scaffold(
@@ -241,20 +178,15 @@ class _TemplateOverviewPageState extends ConsumerState<TemplateOverviewPage> {
 
         final cts = ctsAsync.valueOrNull ?? const <ContentTemplate>[];
         final slots = template.sortedSlots;
-        final isLight = Theme.of(context).brightness == Brightness.light;
-        final pureCardBg = isLight ? Colors.white : cs.surfaceContainerLowest;
-        final borderColor = cs.outlineVariant.withValues(alpha: 0.45);
-        final visibleSlots = _showAllFields
-            ? slots
-            : slots.take(_initialFieldLimit).toList();
-        final hiddenCount = slots.length - visibleSlots.length;
+        final labelsByKey = {for (final s in slots) s.key: s.label};
+        final steps = template.pipeline.computeTopologicalSteps(slots);
 
         return Scaffold(
           appBar: AppBar(
             title: const Text('文书详情'),
             actions: [
               IconButton(
-                icon: const Icon(Icons.more_vert),
+                icon: const Icon(Icons.more_horiz),
                 tooltip: '更多操作',
                 onPressed: () => showTemplateActionsSheet(
                   context,
@@ -270,301 +202,77 @@ class _TemplateOverviewPageState extends ConsumerState<TemplateOverviewPage> {
             ],
           ),
           body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+            padding: const EdgeInsets.fromLTRB(18, 12, 18, 32),
             children: [
-              // 1. Heading & restrained meta line (HubDetailSheet style)
+              // 1. Heading & timestamp (HubDetailSheet style)
               Text(
                 template.name,
-                style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                  fontSize: 21,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontSize: 22,
                   fontWeight: FontWeight.w500,
                   height: 1.35,
                 ),
               ),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 10,
-                runSpacing: 4,
-                children: [
-                  Text(
-                    '${slots.length} 个字段 · ${cts.length} 份内容模板',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: cs.onSurfaceVariant,
-                    ),
-                  ),
-                  Text(
-                    DateFormat('yyyy-MM-dd HH:mm')
-                        .format(template.updatedAt.toLocal()),
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: cs.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-
-              // 2. Aligned flow preview card (grey surfaceContainerLow)
-              Material(
-                color: cs.surfaceContainerLow,
-                clipBehavior: Clip.antiAlias,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  side: BorderSide(color: borderColor),
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _buildSummaryRow(
-                      cs,
-                      icon: Icons.account_tree_outlined,
-                      label: '解析流程',
-                      trailing: _pipelineSummary(template),
-                      onTap: () => _openPipelinePreview(context, template),
-                    ),
-                    Divider(
-                      height: 1,
-                      indent: 42,
-                      color: cs.outlineVariant.withValues(alpha: 0.35),
-                    ),
-                    _buildSummaryRow(
-                      cs,
-                      icon: Icons.keyboard_outlined,
-                      label: '输入流程',
-                      trailing: '${template.typingProfiles.length} 套方案',
-                      onTap: () => _openTypingFlowPreview(context, template),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 18),
-
-              // 3. Fields preview section
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 2),
-                child: Row(
-                  children: [
-                    Text(
-                      '字段 (${slots.length})',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: cs.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
               const SizedBox(height: 8),
-              if (slots.isEmpty)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 20,
-                  ),
-                  decoration: BoxDecoration(
-                    color: pureCardBg,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: borderColor),
-                  ),
-                  child: Text(
-                    '暂无字段',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      color: cs.onSurfaceVariant,
-                    ),
-                  ),
-                )
-              else
-                Material(
-                  color: pureCardBg,
-                  clipBehavior: Clip.antiAlias,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    side: BorderSide(color: borderColor),
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (var i = 0; i < visibleSlots.length; i++) ...[
-                        if (i > 0)
-                          Divider(
-                            height: 1,
-                            indent: 40,
-                            color: cs.outlineVariant.withValues(alpha: 0.3),
-                          ),
-                        _buildFieldPreviewRow(
-                          context,
-                          cs,
-                          i,
-                          visibleSlots[i],
-                          slots,
-                          catalogNameById,
-                        ),
-                      ],
-                      if (hiddenCount > 0) ...[
-                        Divider(
-                          height: 1,
-                          color: cs.outlineVariant.withValues(alpha: 0.35),
-                        ),
-                        InkWell(
-                          onTap: () => setState(() => _showAllFields = true),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 11),
-                            child: Center(
-                              child: Text(
-                                '展开剩余 $hiddenCount 个字段',
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w500,
-                                  color: cs.primary,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ] else if (_showAllFields &&
-                          slots.length > _initialFieldLimit) ...[
-                        Divider(
-                          height: 1,
-                          color: cs.outlineVariant.withValues(alpha: 0.35),
-                        ),
-                        InkWell(
-                          onTap: () => setState(() => _showAllFields = false),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 11),
-                            child: Center(
-                              child: Text(
-                                '收起字段列表',
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  color: cs.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              const SizedBox(height: 18),
-
-              // 4. Linked content templates section
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 2),
-                child: Row(
-                  children: [
-                    Text(
-                      '下属内容模板 (${cts.length})',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: cs.onSurfaceVariant,
-                      ),
-                    ),
-                    const Spacer(),
-                    TextButton(
-                      style: TextButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        minimumSize: Size.zero,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
-                      onPressed: () =>
-                          context.push('/templates/${template.id}/content/new'),
-                      child: const Text('新建', style: TextStyle(fontSize: 12.5)),
-                    ),
-                  ],
+              Text(
+                DateFormat('yyyy-MM-dd HH:mm')
+                    .format(template.updatedAt.toLocal()),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: cs.onSurfaceVariant,
                 ),
               ),
-              const SizedBox(height: 8),
-              if (ctsAsync.isLoading)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 16),
-                  child: Center(
-                    child: SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                  ),
-                )
-              else if (cts.isEmpty)
-                Material(
-                  color: cs.surfaceContainerLow,
-                  clipBehavior: Clip.antiAlias,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    side: BorderSide(color: borderColor),
-                  ),
-                  child: InkWell(
-                    onTap: () =>
-                        context.push('/templates/${template.id}/content/new'),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 16,
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(Icons.add_rounded, size: 18, color: cs.primary),
-                          const SizedBox(width: 6),
-                          Text(
-                            '新建内容模板',
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w500,
-                              color: cs.primary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                )
-              else
-                Material(
-                  color: cs.surfaceContainerLow,
-                  clipBehavior: Clip.antiAlias,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    side: BorderSide(color: borderColor),
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (var i = 0; i < cts.length; i++) ...[
-                        if (i > 0)
-                          Divider(
-                            height: 1,
-                            indent: 42,
-                            color: cs.outlineVariant.withValues(alpha: 0.35),
-                          ),
-                        _buildContentTemplateRow(
-                          context,
-                          cs,
-                          template,
-                          cts[i],
-                        ),
-                      ],
-                    ],
-                  ),
+              const SizedBox(height: 20),
+
+              // 2. Flowing fields block (HubContentPreview style)
+              Text(
+                '字段 (${slots.length})',
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w500,
+                  color: _structureAccent,
                 ),
-            ],
-          ),
-          bottomNavigationBar: SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-              child: Row(
+              ),
+              const SizedBox(height: 9),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: _structureAccent.withValues(alpha: 0.045),
+                  border: Border.all(
+                    color: theme.dividerColor.withValues(alpha: 0.14),
+                  ),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: slots.isEmpty
+                    ? Text(
+                        '暂无字段',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: cs.onSurfaceVariant,
+                        ),
+                      )
+                    : SelectableText(
+                        slots.map((s) => s.label).join('、'),
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          height: 1.75,
+                        ),
+                      ),
+              ),
+              const SizedBox(height: 14),
+
+              // 3. Action pair directly under fields (replaces "查看完整内容")
+              Row(
                 children: [
                   Expanded(
-                    child: OutlinedButton.icon(
+                    child: FilledButton.tonalIcon(
                       onPressed: () => context.push(
                         '/templates/${template.id}/content/new',
+                      ),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size.fromHeight(46),
+                        backgroundColor:
+                            _structureAccent.withValues(alpha: 0.11),
+                        foregroundColor: _structureAccent,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
                       ),
                       icon: const Icon(Icons.add, size: 18),
                       label: const Text('新建内容模板'),
@@ -575,206 +283,410 @@ class _TemplateOverviewPageState extends ConsumerState<TemplateOverviewPage> {
                     child: FilledButton.icon(
                       onPressed: () =>
                           context.push('/templates/${template.id}/edit'),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size.fromHeight(46),
+                        backgroundColor: _structureAccent,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
                       icon: const Icon(Icons.edit_outlined, size: 18),
                       label: const Text('编辑文书类型'),
                     ),
                   ),
                 ],
               ),
-            ),
+              const SizedBox(height: 22),
+
+              // 4. Collapsible section 1: 解析流程 (default collapsed)
+              _CollapsiblePreviewSection(
+                title: '解析流程',
+                summary: _pipelineSummary(template),
+                accent: _pipelineAccent,
+                expanded: _pipelineExpanded,
+                onToggle: () =>
+                    setState(() => _pipelineExpanded = !_pipelineExpanded),
+                child: _buildPipelinePreviewBody(
+                  context,
+                  template,
+                  steps,
+                  labelsByKey,
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              // 5. Collapsible section 2: 输入方案 (default collapsed)
+              _CollapsiblePreviewSection(
+                title: '输入方案',
+                summary: '${template.typingProfiles.length} 套',
+                accent: _typingAccent,
+                expanded: _typingExpanded,
+                onToggle: () =>
+                    setState(() => _typingExpanded = !_typingExpanded),
+                child: _buildTypingPreviewBody(
+                  context,
+                  template,
+                  slots,
+                  labelsByKey,
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              // 6. Collapsible section 3: 内容模板 (default expanded)
+              _CollapsiblePreviewSection(
+                title: '内容模板',
+                summary: '${cts.length} 份',
+                accent: _contentAccent,
+                expanded: _contentExpanded,
+                onToggle: () =>
+                    setState(() => _contentExpanded = !_contentExpanded),
+                child: _buildContentTemplatesBody(
+                  context,
+                  template,
+                  ctsAsync,
+                  cts,
+                ),
+              ),
+            ],
           ),
         );
       },
     );
   }
 
-  Widget _buildSummaryRow(
-    ColorScheme cs, {
-    required IconData icon,
-    required String label,
-    required String trailing,
-    required VoidCallback onTap,
-  }) {
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-        child: Row(
-          children: [
-            Icon(icon, size: 18, color: cs.onSurfaceVariant),
-            const SizedBox(width: 10),
+  Widget _buildPipelinePreviewBody(
+    BuildContext context,
+    Template template,
+    List<PipelineTopoStep> steps,
+    Map<String, String> labelsByKey,
+  ) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final hasCustomSteps =
+        steps.length > 1 || template.pipeline.edges.isNotEmpty;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (!hasCustomSteps)
+          Text(
+            '单阶段，按字段顺序统一解析',
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: cs.onSurfaceVariant,
+              height: 1.55,
+            ),
+          )
+        else
+          for (var i = 0; i < steps.length; i++) ...[
+            if (i > 0) const SizedBox(height: 10),
             Text(
-              label,
-              style: TextStyle(
-                fontSize: 13.5,
+              '阶段 ${steps[i].stepIndex} · ${steps[i].title}',
+              style: theme.textTheme.bodyMedium?.copyWith(
                 fontWeight: FontWeight.w500,
-                color: cs.onSurface,
               ),
             ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                trailing,
-                textAlign: TextAlign.end,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 13,
+            if (steps[i].slotKeys.isNotEmpty) ...[
+              const SizedBox(height: 2),
+              Text(
+                steps[i]
+                    .slotKeys
+                    .map((k) => labelsByKey[k] ?? k)
+                    .join('、'),
+                style: theme.textTheme.bodySmall?.copyWith(
                   color: cs.onSurfaceVariant,
+                  height: 1.55,
                 ),
               ),
-            ),
-            const SizedBox(width: 2),
-            Icon(
-              Icons.chevron_right_rounded,
-              size: 18,
-              color: cs.onSurfaceVariant.withValues(alpha: 0.7),
-            ),
+            ],
           ],
+        const SizedBox(height: 10),
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton.icon(
+            style: TextButton.styleFrom(
+              foregroundColor: _pipelineAccent,
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: () => _openPipelinePreview(context, template),
+            icon: const Icon(Icons.account_tree_outlined, size: 16),
+            label: const Text('查看流程图', style: TextStyle(fontSize: 13)),
+          ),
         ),
-      ),
+      ],
     );
   }
 
-  Widget _buildFieldPreviewRow(
+  Widget _buildTypingPreviewBody(
     BuildContext context,
-    ColorScheme cs,
-    int index,
-    TemplateSlot slot,
-    List<TemplateSlot> allSlots,
-    Map<String, String> catalogNameById,
+    Template template,
+    List<TemplateSlot> slots,
+    Map<String, String> labelsByKey,
   ) {
-    final tags = buildSlotDisplayTags(
-      slot: slot,
-      allSlots: allSlots,
-      catalogNameById: catalogNameById,
-    );
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final profiles = template.typingProfiles;
 
-    return InkWell(
-      onTap: () =>
-          _showSlotDetailSheet(context, slot, allSlots, catalogNameById),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Container(
-              width: 22,
-              height: 22,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: cs.surfaceContainerHighest.withValues(alpha: 0.75),
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Text(
-                '${index + 1}',
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  color: cs.onSurfaceVariant,
-                ),
-              ),
+    if (profiles.isEmpty) {
+      return Text(
+        '暂无输入方案',
+        style: theme.textTheme.bodyMedium?.copyWith(
+          color: cs.onSurfaceVariant,
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var i = 0; i < profiles.length; i++) ...[
+          if (i > 0)
+            Divider(
+              height: 16,
+              color: theme.dividerColor.withValues(alpha: 0.14),
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Wrap(
-                spacing: 6,
-                runSpacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
+          InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: () => _openTypingFlowPreview(
+              context,
+              template,
+              initialProfileId: profiles[i].id,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    slot.label,
-                    style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w500,
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                profiles[i].name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              '${profiles[i].effectiveBlocks(slots).length} 步',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          _summarizeProfileSteps(
+                            profiles[i],
+                            slots,
+                            labelsByKey,
+                          ).join(' → '),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: cs.onSurfaceVariant,
+                            height: 1.5,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  for (final tag in tags) _buildMicroTag(cs, tag),
+                  const SizedBox(width: 6),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 18,
+                    color: cs.onSurfaceVariant.withValues(alpha: 0.7),
+                  ),
                 ],
               ),
             ),
-          ],
-        ),
-      ),
+          ),
+        ],
+      ],
     );
   }
 
-  Widget _buildMicroTag(ColorScheme cs, SlotDisplayTag tag) {
-    final (bg, fg) = switch (tag.tone) {
-      SlotTagTone.neutral => (
-        cs.surfaceContainerHighest.withValues(alpha: 0.75),
-        cs.onSurfaceVariant,
-      ),
-      SlotTagTone.accent => (
-        cs.primaryContainer.withValues(alpha: 0.65),
-        cs.primary,
-      ),
-      SlotTagTone.warning => (
-        Colors.amber.withValues(alpha: 0.18),
-        Colors.amber.shade900,
-      ),
-      SlotTagTone.danger => (
-        cs.errorContainer.withValues(alpha: 0.8),
-        cs.error,
-      ),
-    };
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(5),
-      ),
-      child: Text(
-        tag.label,
-        style: TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.w500,
-          color: fg,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildContentTemplateRow(
+  Widget _buildContentTemplatesBody(
     BuildContext context,
-    ColorScheme cs,
     Template template,
-    ContentTemplate ct,
+    AsyncValue<List<ContentTemplate>> ctsAsync,
+    List<ContentTemplate> cts,
   ) {
-    return InkWell(
-      onTap: () =>
-          context.push('/templates/${template.id}/content/${ct.id}/edit'),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 8, 6, 8),
-        child: Row(
-          children: [
-            Icon(Icons.article_outlined, size: 18, color: cs.primary),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                ct.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w500,
-                ),
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+
+    if (ctsAsync.isLoading) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 12),
+        child: Center(
+          child: SizedBox(
+            width: 18,
+            height: 18,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+        ),
+      );
+    }
+
+    if (cts.isEmpty) {
+      return Text(
+        '暂无内容模板',
+        style: theme.textTheme.bodyMedium?.copyWith(
+          color: cs.onSurfaceVariant,
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var i = 0; i < cts.length; i++) ...[
+          if (i > 0)
+            Divider(
+              height: 1,
+              color: theme.dividerColor.withValues(alpha: 0.14),
+            ),
+          InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: () => context.push(
+              '/templates/${template.id}/content/${cts[i].id}/edit',
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.article_outlined,
+                    size: 18,
+                    color: _contentAccent,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      cts[i].name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    padding: EdgeInsets.zero,
+                    constraints:
+                        const BoxConstraints.tightFor(width: 34, height: 34),
+                    icon: const Icon(Icons.more_vert, size: 18),
+                    tooltip: '更多操作',
+                    onPressed: () => showContentTemplateActionsSheet(
+                      context,
+                      ref,
+                      structureTemplate: template,
+                      contentTemplate: cts[i],
+                    ),
+                  ),
+                ],
               ),
             ),
-            IconButton(
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints.tightFor(width: 36, height: 36),
-              icon: const Icon(Icons.more_vert, size: 19),
-              tooltip: '更多操作',
-              onPressed: () => showContentTemplateActionsSheet(
-                context,
-                ref,
-                structureTemplate: template,
-                contentTemplate: ct,
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _CollapsiblePreviewSection extends StatelessWidget {
+  final String title;
+  final String summary;
+  final Color accent;
+  final bool expanded;
+  final VoidCallback onToggle;
+  final Widget child;
+
+  const _CollapsiblePreviewSection({
+    required this.title,
+    required this.summary,
+    required this.accent,
+    required this.expanded,
+    required this.onToggle,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+
+    return Material(
+      color: accent.withValues(alpha: 0.045),
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(
+          color: theme.dividerColor.withValues(alpha: 0.14),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            onTap: onToggle,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              child: Row(
+                children: [
+                  Text(
+                    title,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w500,
+                      color: accent,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      summary,
+                      textAlign: TextAlign.end,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    expanded
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    size: 20,
+                    color: cs.onSurfaceVariant,
+                  ),
+                ],
               ),
+            ),
+          ),
+          if (expanded) ...[
+            Divider(
+              height: 1,
+              color: theme.dividerColor.withValues(alpha: 0.14),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+              child: child,
             ),
           ],
-        ),
+        ],
       ),
     );
   }

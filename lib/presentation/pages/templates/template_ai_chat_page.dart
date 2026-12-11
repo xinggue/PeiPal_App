@@ -273,7 +273,7 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
             ),
             ListTile(
               leading: const Icon(Icons.folder_open_outlined),
-              title: const Text('选文件'),
+              title: const Text('发送文件'),
               onTap: () => Navigator.pop(ctx, 'document'),
             ),
           ],
@@ -749,7 +749,7 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
                           crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
                             IconButton(
-                              tooltip: '拍照 / 相册 / 选文件',
+                              tooltip: '拍照 / 相册 / 发送文件',
                               icon: Icon(
                                 Icons.add_circle_outline_rounded,
                                 size: 22,

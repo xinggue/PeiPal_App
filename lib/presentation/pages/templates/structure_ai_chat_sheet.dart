@@ -110,7 +110,7 @@ class _StructureAiChatSheetState extends ConsumerState<StructureAiChatSheet> {
             ),
             ListTile(
               leading: const Icon(Icons.folder_open_outlined),
-              title: const Text('选文件'),
+              title: const Text('发送文件'),
               onTap: () => Navigator.pop(ctx, 'document'),
             ),
           ],
@@ -432,7 +432,7 @@ class _StructureAiChatSheetState extends ConsumerState<StructureAiChatSheet> {
                           crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
                             IconButton(
-                              tooltip: '拍照 / 相册 / 选文件',
+                              tooltip: '拍照 / 相册 / 发送文件',
                               icon: Icon(
                                 Icons.add_circle_outline_rounded,
                                 color: cs.onSurfaceVariant,
@@ -454,7 +454,7 @@ class _StructureAiChatSheetState extends ConsumerState<StructureAiChatSheet> {
                                 textInputAction: TextInputAction.send,
                                 onSubmitted: (_) => ctrl.send(),
                                 decoration: InputDecoration(
-                                  hintText: '输入要求，或点 + 拍照/选文件…',
+                                  hintText: '输入要求，或点 + 拍照/发送文件…',
                                   hintStyle: TextStyle(
                                     fontSize: 13.5,
                                     color: cs.onSurfaceVariant
@@ -562,7 +562,7 @@ class _StructureAiChatSheetState extends ConsumerState<StructureAiChatSheet> {
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
                 ),
                 icon: const Icon(Icons.folder_open_outlined, size: 16),
-                label: const Text('选文件', style: TextStyle(fontSize: 12.5)),
+                label: const Text('发送文件', style: TextStyle(fontSize: 12.5)),
                 onPressed: _pickDocumentFilesAndParse,
               ),
             ),

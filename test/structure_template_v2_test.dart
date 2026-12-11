@@ -381,7 +381,7 @@ void main() {
 
   group('TemplateOverviewPage & unified AI menus', () {
     testWidgets(
-      'TemplateOverviewPage previews fields, flows, content templates, and routes to edit/new',
+      'TemplateOverviewPage shows Hub-style flowing fields, action buttons, and 3 collapsible sections (content expanded by default)',
       (tester) async {
         final t1 = Template(
           id: 't1',
@@ -444,9 +444,6 @@ void main() {
               templatesProvider.overrideWith((_) => Stream.value([t1])),
               contentTemplatesProvider('t1')
                   .overrideWith((_) => Stream.value([ct1])),
-              catalogsProvider.overrideWith(
-                (ref) async => const <CatalogDefinition>[],
-              ),
             ],
             child: MaterialApp.router(routerConfig: router),
           ),
@@ -456,34 +453,49 @@ void main() {
         expect(find.text('文书详情'), findsOneWidget);
         expect(find.text('门诊病历'), findsOneWidget);
         expect(find.text('字段 (2)'), findsOneWidget);
-        expect(find.text('主诉'), findsOneWidget);
-        expect(find.text('诊断'), findsOneWidget);
-        expect(find.text('单阶段 (默认)'), findsOneWidget);
-        expect(find.text('下属内容模板 (1)'), findsOneWidget);
-        expect(find.text('糖尿病复诊'), findsOneWidget);
+        expect(find.text('主诉、诊断'), findsOneWidget);
 
-        // Tap a field to inspect its read-only details sheet
-        await tester.tap(find.text('诊断'));
+        // 3 collapsible headers present
+        expect(find.text('解析流程'), findsOneWidget);
+        expect(find.text('输入方案'), findsOneWidget);
+        expect(find.text('内容模板'), findsOneWidget);
+
+        // 内容模板 is expanded by default; 解析流程 & 输入方案 are collapsed by default
+        expect(find.text('糖尿病复诊'), findsOneWidget);
+        expect(find.text('查看流程图'), findsNothing);
+        expect(find.text('录入主诉 → 录入诊断'), findsNothing);
+
+        // Expanding 解析流程 reveals pipeline details & flowchart button
+        await tester.tap(find.text('解析流程'));
         await tester.pumpAndSettle();
-        expect(find.text('高血压、糖尿病'), findsOneWidget);
-        Navigator.of(tester.element(find.text('高血压、糖尿病'))).pop();
+        expect(find.text('查看流程图'), findsOneWidget);
+
+        // Expanding 输入方案 reveals typing profile steps
+        await tester.tap(find.text('输入方案'));
         await tester.pumpAndSettle();
+        expect(find.text('录入主诉 → 录入诊断'), findsOneWidget);
 
         // Tap linked content template -> goes to content template editor
+        await tester.ensureVisible(find.text('糖尿病复诊'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('糖尿病复诊'));
         await tester.pumpAndSettle();
         expect(find.text('EDIT_CT:t1:ct1'), findsOneWidget);
         router.pop();
         await tester.pumpAndSettle();
 
-        // Tap bottom "编辑文书类型" -> goes to structure editor
+        // Tap "编辑文书类型" -> goes to structure editor
+        await tester.ensureVisible(find.text('编辑文书类型'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('编辑文书类型'));
         await tester.pumpAndSettle();
         expect(find.text('EDIT:t1'), findsOneWidget);
         router.pop();
         await tester.pumpAndSettle();
 
-        // Tap bottom "新建内容模板" -> goes to new content template
+        // Tap "新建内容模板" -> goes to new content template
+        await tester.ensureVisible(find.text('新建内容模板'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('新建内容模板'));
         await tester.pumpAndSettle();
         expect(find.text('NEW_CT:t1'), findsOneWidget);
@@ -491,7 +503,7 @@ void main() {
     );
 
     testWidgets(
-      'TemplateEditorPage bottom bar shows expand arrow & AI + menu has only 拍照/相册/选文件',
+      'TemplateEditorPage bottom bar shows expand arrow & AI + menu has only 拍照/相册/发送文件',
       (tester) async {
         await tester.pumpWidget(
           ProviderScope(
@@ -513,10 +525,11 @@ void main() {
         await tester.tap(find.byIcon(Icons.expand_less_rounded));
         await tester.pumpAndSettle();
 
-        // Empty-state quick actions & + menu only expose 拍照 / 相册 / 选文件
+        // Empty-state quick actions & + menu only expose 拍照 / 相册 / 发送文件
         expect(find.text('拍照'), findsOneWidget);
         expect(find.text('相册'), findsOneWidget);
-        expect(find.text('选文件'), findsOneWidget);
+        expect(find.text('发送文件'), findsOneWidget);
+        expect(find.text('选文件'), findsNothing);
         expect(find.textContaining('OCR'), findsNothing);
         expect(find.textContaining('导入文档'), findsNothing);
         expect(find.text('粘贴'), findsNothing);
