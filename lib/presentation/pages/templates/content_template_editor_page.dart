@@ -842,7 +842,7 @@ class _ContentTemplateEditorPageState
     );
   }
 
-  Future<void> _openDryRunSheet({int initialTab = 0}) async {
+  Future<void> _openDryRunSheet() async {
     if (_structure == null) return;
     await showModalBottomSheet<void>(
       context: context,
@@ -852,7 +852,23 @@ class _ContentTemplateEditorPageState
         structureTemplate: _structure!,
         draftContentTemplate: _buildDraftContentTemplate(),
         savedContentTemplateId: _isEditing ? widget.contentTemplateId : null,
-        initialTab: initialTab,
+      ),
+    );
+  }
+
+  Future<void> _openLinkedRecordsSheet() async {
+    if (_structure == null || !_isEditing || widget.contentTemplateId == null) {
+      return;
+    }
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => TemplateLinkedRecordsSheet(
+        structureTemplate: _structure!,
+        contentTemplateId: widget.contentTemplateId!,
+        draftContentTemplate: _buildDraftContentTemplate(),
+        allowDryRun: !widget.isReadOnly && !ref.read(isChinaAiRestrictedProvider),
       ),
     );
   }
@@ -1113,12 +1129,297 @@ class _ContentTemplateEditorPageState
         bottomNavigationBar: (!widget.isReadOnly && !isAiRestricted)
             ? _buildBottomAiBar(cs)
             : null,
-        body: Column(
+        body: ListView(
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 28),
           children: [
-            // Pinned batch AI diff review bar at the very top whenever diffs exist
+            // 1. AI Assistant Hero Card
+            if (!widget.isReadOnly && !isAiRestricted) ...[
+              AiAssistantHeroCard(
+                isSending: _aiSession.isSending,
+                statusText: _liveAiStatusText(),
+                turnCount: _aiSession.userTurnCount,
+                onTap: () => _openAiChatSheet(),
+              ),
+              const SizedBox(height: 10),
+            ],
+
+            // 2. Document Info Strip (with clear labels)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              decoration: BoxDecoration(
+                color: cs.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: cs.outlineVariant.withValues(alpha: 0.45),
+                ),
+              ),
+              child: Wrap(
+                spacing: 10,
+                runSpacing: 7,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '所属文书',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      InkWell(
+                        onTap: widget.isReadOnly
+                            ? null
+                            : () => context.push('/templates/${st.id}/edit'),
+                        borderRadius: BorderRadius.circular(6),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: cs.primaryContainer.withValues(alpha: 0.5),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.schema_outlined,
+                                size: 13.5,
+                                color: cs.primary,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                st.name,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: cs.primary,
+                                ),
+                              ),
+                              if (!widget.isReadOnly) ...[
+                                const SizedBox(width: 2),
+                                Icon(
+                                  Icons.chevron_right_rounded,
+                                  size: 14,
+                                  color: cs.primary.withValues(alpha: 0.7),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '字段进度',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _filledFieldCount == st.slots.length &&
+                                  st.slots.isNotEmpty
+                              ? Colors.green.withValues(alpha: 0.12)
+                              : cs.surfaceContainerHighest
+                                  .withValues(alpha: 0.6),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          '已填 $_filledFieldCount / ${st.slots.length}',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w500,
+                            color: _filledFieldCount == st.slots.length &&
+                                    st.slots.isNotEmpty
+                                ? Colors.green.shade700
+                                : cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (_isEditing && !widget.isReadOnly)
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          '使用记录',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                        InkWell(
+                          borderRadius: BorderRadius.circular(10),
+                          onTap: _openLinkedRecordsSheet,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: cs.surface,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: cs.outlineVariant.withValues(alpha: 0.6),
+                              ),
+                            ),
+                            child: Text(
+                              '已生成 ${linkedRecords.length} 份 ›',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w500,
+                                color: cs.primary,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+
+            // 3. Standalone Dry-Run Row
+            if (!widget.isReadOnly && !isAiRestricted) ...[
+              Material(
+                color: cs.surface,
+                borderRadius: BorderRadius.circular(12),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: _openDryRunSheet,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: cs.primary.withValues(alpha: 0.35),
+                      ),
+                      color: cs.primaryContainer.withValues(alpha: 0.18),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.play_circle_outline_rounded,
+                          size: 18,
+                          color: cs.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '试生成',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: cs.primary,
+                          ),
+                        ),
+                        const Spacer(),
+                        Text(
+                          '选历史会话预览生成效果',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          size: 18,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+
+            // 4. Multi-round AI Undo & Re-compare Bar
+            if (!widget.isReadOnly && _aiUndoStack.isNotEmpty)
+              Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: cs.outlineVariant.withValues(alpha: 0.45),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.history_rounded,
+                      size: 15,
+                      color: cs.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      'AI 修改记录 (${_aiUndoStack.length} 轮)',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                    const Spacer(),
+                    if (_totalDiffCount == 0)
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        onPressed: _reopenLastAiDiff,
+                        child: const Text(
+                          '重看末次对比',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        foregroundColor: Colors.red.shade700,
+                      ),
+                      onPressed: _undoLastAiTurn,
+                      child: const Text(
+                        '撤回上次修改',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+            // 5. Batch Accept / Revert Banner
             if (_totalDiffCount > 0)
               DiffSummaryBanner(
-                pinned: true,
                 addedCount: _addedDiffCount,
                 modifiedCount: _modifiedDiffCount,
                 clearedCount: _clearedDiffCount,
@@ -1133,231 +1434,9 @@ class _ContentTemplateEditorPageState
                   });
                 },
               ),
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(14, 10, 14, 28),
-                children: [
-                  // Top Meta & Quick Actions Strip: Structure type + filled + usage + 试生成
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: cs.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: cs.outlineVariant.withValues(alpha: 0.45),
-                      ),
-                    ),
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        InkWell(
-                          onTap: widget.isReadOnly
-                              ? null
-                              : () => context.push('/templates/${st.id}/edit'),
-                          borderRadius: BorderRadius.circular(6),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 4,
-                            ),
-                            decoration: BoxDecoration(
-                              color: cs.primaryContainer.withValues(alpha: 0.5),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.schema_outlined,
-                                  size: 14,
-                                  color: cs.primary,
-                                ),
-                                const SizedBox(width: 5),
-                                Text(
-                                  st.name,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: cs.primary,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3.5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: _filledFieldCount == st.slots.length &&
-                                    st.slots.isNotEmpty
-                                ? Colors.green.withValues(alpha: 0.12)
-                                : cs.surfaceContainerHighest
-                                    .withValues(alpha: 0.6),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Text(
-                            '已填 $_filledFieldCount / ${st.slots.length}',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w500,
-                              color: _filledFieldCount == st.slots.length &&
-                                      st.slots.isNotEmpty
-                                  ? Colors.green.shade700
-                                  : cs.onSurfaceVariant,
-                            ),
-                          ),
-                        ),
-                        if (_isEditing && !widget.isReadOnly)
-                          InkWell(
-                            borderRadius: BorderRadius.circular(12),
-                            onTap: () => _openDryRunSheet(initialTab: 1),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 3.5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: cs.surface,
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(
-                                  color:
-                                      cs.outlineVariant.withValues(alpha: 0.6),
-                                ),
-                              ),
-                              child: Text(
-                                '已生成 ${linkedRecords.length} 份 ›',
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  color: cs.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                          ),
-                        if (!widget.isReadOnly && !isAiRestricted)
-                          InkWell(
-                            borderRadius: BorderRadius.circular(12),
-                            onTap: () => _openDryRunSheet(initialTab: 0),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 9,
-                                vertical: 3.5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: cs.primary.withValues(alpha: 0.12),
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    Icons.play_arrow_rounded,
-                                    size: 14,
-                                    color: cs.primary,
-                                  ),
-                                  const SizedBox(width: 2),
-                                  Text(
-                                    '试生成',
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: cs.primary,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 10),
 
-                  // Prominent animated top AI Assistant entry button
-                  if (!widget.isReadOnly && !isAiRestricted) ...[
-                    AiAssistantHeroCard(
-                      isSending: _aiSession.isSending,
-                      statusText: _liveAiStatusText(),
-                      turnCount: _aiSession.userTurnCount,
-                      onTap: () => _openAiChatSheet(),
-                    ),
-                    const SizedBox(height: 10),
-                  ],
-
-                  // Multi-round AI Undo & Re-compare bar (grouped at top with AI controls)
-                  if (!widget.isReadOnly && _aiUndoStack.isNotEmpty)
-                    Container(
-                      margin: const EdgeInsets.only(bottom: 10),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: cs.surfaceContainerLow,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: cs.outlineVariant.withValues(alpha: 0.45),
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.history_rounded,
-                            size: 15,
-                            color: cs.onSurfaceVariant,
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            'AI 修改记录 (${_aiUndoStack.length} 轮)',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: cs.onSurfaceVariant,
-                            ),
-                          ),
-                          const Spacer(),
-                          if (_totalDiffCount == 0)
-                            TextButton(
-                              style: TextButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 8),
-                                minimumSize: Size.zero,
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              ),
-                              onPressed: _reopenLastAiDiff,
-                              child: const Text(
-                                '重看末次对比',
-                                style: TextStyle(fontSize: 12),
-                              ),
-                            ),
-                          TextButton(
-                            style: TextButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 8),
-                              minimumSize: Size.zero,
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              foregroundColor: Colors.red.shade700,
-                            ),
-                            onPressed: _undoLastAiTurn,
-                            child: const Text(
-                              '撤回上次修改',
-                              style: TextStyle(fontSize: 12),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-
-                  // Overview Card: clean Template Name + Global Guidance
-                  Container(
+            // Overview Card: clean Template Name + Global Guidance
+            Container(
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
                       color: cs.surfaceContainerLow,
@@ -1632,9 +1711,6 @@ class _ContentTemplateEditorPageState
                   else
                     for (final slot in visibleSlots)
                       _buildFieldCard(slot, isAiRestricted: isAiRestricted),
-                ],
-              ),
-            ),
           ],
         ),
       ),

@@ -49,16 +49,10 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
   double _dragDeltaY = 0;
   int _lastTurnCount = 0;
 
-  static const _emptyStarters = [
-    '根据参考材料拆解生成内容模板',
-    '分门别类原样照抄参考模板到对应字段，不要改写',
-    '仅提炼通用撰写要求，不要生成示范文本',
-  ];
-
-  static const _editStarters = [
-    '补齐尚未填写的空白字段（仅写要求，不编范文）',
-    '精简各字段撰写要求，保留核心规范',
-    '检查撰写要求和现有范例是否有冲突并提醒我',
+  static const _starterPrompts = [
+    '根据我提供的参考文书，提炼各字段的撰写要求并摘录脱敏范例',
+    '参照我引用的其他模板，按当前文书字段重新归类适配（尽量保留原表述）',
+    '对照我收藏的文书，查漏补缺并优化当前模板的撰写要求与范例',
   ];
 
   @override
@@ -906,8 +900,7 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
   }
 
   Widget _buildEmptyStarterFeed(ColorScheme cs) {
-    final starters =
-        widget.getHasAnyContent() ? _editStarters : _emptyStarters;
+    const starters = _starterPrompts;
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 28, 20, 16),
       children: [
