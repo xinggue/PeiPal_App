@@ -82,5 +82,10 @@
 	<string>需要使用相机拍摄文档单据以进行文字提取</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>需要访问相册以导入文档图片进行文字识别与整理</string>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>doubao</string>
+		<string>deepseek</string>
+	</array>
 </dict>
 </plist>

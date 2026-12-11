@@ -2,10 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../data/services/external_ai_launcher.dart';
-import '../../../providers/storefront_compliance_provider.dart';
 
-/// 仅中国大陆 iOS 受限模式可见的「复制并打开外部 AI」组合按钮：
-/// 主体点击直接复制提示词并拉起上次选中的 AI，右侧小箭头可切换常用 AI。
+/// 移动端（Android / iOS 一致）手动模式下的「复制并打开外部 AI」组合按钮：
+/// 默认打开豆包（若未安装豆包则自动尝试 DeepSeek），右侧小箭头可选直接打开 DeepSeek。
 class CopyAndLaunchAiButton extends ConsumerWidget {
   final String promptText;
   final bool compact;
@@ -20,11 +19,11 @@ class CopyAndLaunchAiButton extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    if (!ref.watch(isChinaAiRestrictedProvider)) {
+    if (!ref.watch(externalAiLauncherSupportedProvider)) {
       return const SizedBox.shrink();
     }
 
-    final activeApp = ref.watch(preferredExternalAiProvider);
+    const defaultApp = kDefaultExternalAiApp;
     final bgColor = Colors.amber.shade800;
     final verticalPad = compact ? 7.0 : 9.0;
     final fontSize = compact ? 11.5 : 13.0;
@@ -35,7 +34,8 @@ class CopyAndLaunchAiButton extends ConsumerWidget {
         context: context,
         ref: ref,
         promptText: promptText,
-        target: activeApp,
+        target: defaultApp,
+        allowFallbackToOther: true,
       ),
       child: Padding(
         padding: EdgeInsets.symmetric(
@@ -50,7 +50,7 @@ class CopyAndLaunchAiButton extends ConsumerWidget {
             const SizedBox(width: 6),
             Flexible(
               child: Text(
-                '复制并打开 ${activeApp.name}',
+                '复制并打开 ${defaultApp.name}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -66,7 +66,7 @@ class CopyAndLaunchAiButton extends ConsumerWidget {
     );
 
     final selectorButton = PopupMenuButton<String>(
-      tooltip: '切换 AI 应用',
+      tooltip: '选择 AI 应用',
       padding: EdgeInsets.zero,
       onSelected: (id) {
         final picked = findExternalAiApp(id);
@@ -75,26 +75,30 @@ class CopyAndLaunchAiButton extends ConsumerWidget {
           ref: ref,
           promptText: promptText,
           target: picked,
+          allowFallbackToOther: false,
         );
       },
       itemBuilder: (ctx) => [
-        for (final app in kChinaExternalAiApps)
+        for (final app in kExternalAiApps)
           PopupMenuItem<String>(
             value: app.id,
             height: 40,
             child: Row(
               children: [
                 Icon(
-                  app.id == activeApp.id
+                  app.id == defaultApp.id
                       ? Icons.check_rounded
                       : Icons.open_in_new_rounded,
                   size: 16,
-                  color: app.id == activeApp.id
+                  color: app.id == defaultApp.id
                       ? Theme.of(ctx).colorScheme.primary
                       : Theme.of(ctx).colorScheme.onSurfaceVariant,
                 ),
                 const SizedBox(width: 8),
-                Text(app.name, style: const TextStyle(fontSize: 13.5)),
+                Text(
+                  app.id == defaultApp.id ? '${app.name}（默认）' : app.name,
+                  style: const TextStyle(fontSize: 13.5),
+                ),
               ],
             ),
           ),

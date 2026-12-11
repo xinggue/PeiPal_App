@@ -1,79 +1,66 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../presentation/widgets/common/app_toast.dart';
-import '../../providers/providers.dart';
-import '../repositories/settings_repository.dart';
 
-const String kPreferredExternalAiAppKey = 'preferred_external_ai_app';
+const MethodChannel _externalAppChannel =
+    MethodChannel('com.xinggue.docmasterPei/external_app');
 
-/// 外部 AI 跳转目标定义（仅用于中国大陆 iOS 受限模式手动复制跳转）。
+/// 外部 AI 原生拉起目标定义（仅拉起已安装原生 App，绝不回落浏览器）。
 class ExternalAiApp {
   final String id;
   final String name;
-  final String? universalLink;
-  final String? appScheme;
-  final String webFallback;
+  final String androidPackage;
+  final List<String> iosSchemes;
+  final String? iosUniversalLink;
 
   const ExternalAiApp({
     required this.id,
     required this.name,
-    this.universalLink,
-    this.appScheme,
-    required this.webFallback,
+    required this.androidPackage,
+    this.iosSchemes = const [],
+    this.iosUniversalLink,
   });
 }
 
-const List<ExternalAiApp> kChinaExternalAiApps = [
-  ExternalAiApp(
-    id: 'doubao',
-    name: '豆包',
-    universalLink: 'https://www.doubao.com/chat/',
-    appScheme: 'doubao://',
-    webFallback: 'https://www.doubao.com/chat/',
-  ),
+/// 默认优先目标：豆包（iOS / Android 均最可控）。
+const ExternalAiApp kDefaultExternalAiApp = ExternalAiApp(
+  id: 'doubao',
+  name: '豆包',
+  androidPackage: 'com.larus.nova',
+  iosSchemes: ['doubao'],
+  iosUniversalLink: 'https://www.doubao.com/chat/',
+);
+
+const List<ExternalAiApp> kExternalAiApps = [
+  kDefaultExternalAiApp,
   ExternalAiApp(
     id: 'deepseek',
     name: 'DeepSeek',
-    appScheme: 'deepseek://',
-    webFallback: 'https://chat.deepseek.com/',
-  ),
-  ExternalAiApp(
-    id: 'kimi',
-    name: 'Kimi',
-    universalLink: 'https://www.kimi.com/app/',
-    appScheme: 'kimi://',
-    webFallback: 'https://www.kimi.com/',
-  ),
-  ExternalAiApp(
-    id: 'qianwen',
-    name: '通义千问',
-    universalLink: 'https://www.qianwen.com/app/',
-    appScheme: 'tongyi://',
-    webFallback: 'https://www.qianwen.com/',
-  ),
-  ExternalAiApp(
-    id: 'yuanbao',
-    name: '腾讯元宝',
-    appScheme: 'yuanbao://',
-    webFallback: 'https://yuanbao.tencent.com/',
+    androidPackage: 'com.deepseek.chat',
+    iosSchemes: ['deepseek'],
   ),
 ];
 
+/// 兼容旧引用别名。
+const List<ExternalAiApp> kChinaExternalAiApps = kExternalAiApps;
+
 ExternalAiApp findExternalAiApp(String? id) {
-  if (id == null || id.trim().isEmpty) return kChinaExternalAiApps.first;
-  return kChinaExternalAiApps
-          .where((app) => app.id == id.trim())
-          .firstOrNull ??
-      kChinaExternalAiApps.first;
+  if (id == null || id.trim().isEmpty) return kExternalAiApps.first;
+  return kExternalAiApps.where((app) => app.id == id.trim()).firstOrNull ??
+      kExternalAiApps.first;
 }
 
-enum ExternalAiLaunchOutcome {
-  openedNative,
-  openedWebFallback,
-  failed,
+class ExternalAiLaunchResult {
+  /// 成功拉起的原生 App；为 null 表示未检测到可用原生 App（绝不打开浏览器）。
+  final ExternalAiApp? openedApp;
+
+  const ExternalAiLaunchResult({this.openedApp});
+
+  bool get launched => openedApp != null;
 }
 
 typedef ExternalUriLauncher = Future<bool> Function(
@@ -81,13 +68,33 @@ typedef ExternalUriLauncher = Future<bool> Function(
   required LaunchMode mode,
 });
 
-/// 通过 Universal Link（优先）与 URL Scheme 拉起外部 AI，失败时回落官网网页。
+typedef ExternalUriCanLaunch = Future<bool> Function(Uri uri);
+
+typedef AndroidPackageLauncher = Future<bool> Function(String packageName);
+
+/// 移动端（Android / iOS）统一直达外部原生 AI App：
+/// - Android：通过 PackageManager.getLaunchIntentForPackage 按包名拉起（需 `<queries>` 白名单，无敏感权限）
+/// - iOS：按 URL Scheme（`LSApplicationQueriesSchemes`）与 `universalLinksOnly` 拉起，绝不回落 Safari
 class ExternalAiLauncher {
-  static Future<bool> _defaultLaunch(Uri uri, {required LaunchMode mode}) {
+  static Future<bool> _defaultCanLaunch(Uri uri) => canLaunchUrl(uri);
+
+  static Future<bool> _defaultUriLaunch(Uri uri, {required LaunchMode mode}) {
     return launchUrl(uri, mode: mode);
   }
 
-  static Future<bool> _tryLaunch(
+  static Future<bool> _defaultAndroidPackageLaunch(String packageName) async {
+    try {
+      final ok = await _externalAppChannel.invokeMethod<bool>(
+        'launchPackage',
+        {'packageName': packageName},
+      );
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> _tryLaunchUri(
     ExternalUriLauncher launcher,
     String? rawUrl,
     LaunchMode mode,
@@ -102,98 +109,165 @@ class ExternalAiLauncher {
     }
   }
 
-  static Future<ExternalAiLaunchOutcome> launch(
-    ExternalAiApp app, {
-    ExternalUriLauncher? launcher,
+  static Future<bool> _tryLaunchIosScheme(
+    String scheme, {
+    required ExternalUriCanLaunch canLaunch,
+    required ExternalUriLauncher launcher,
   }) async {
-    final fn = launcher ?? _defaultLaunch;
-
-    // 1. 若支持有效 Universal Link，优先强制拉起原生 App（不进浏览器）
-    if (await _tryLaunch(
-      fn,
-      app.universalLink,
-      LaunchMode.externalNonBrowserApplication,
-    )) {
-      return ExternalAiLaunchOutcome.openedNative;
-    }
-
-    // 2. 尝试 Custom URL Scheme 拉起原生 App
-    if (await _tryLaunch(
-      fn,
-      app.appScheme,
-      LaunchMode.externalApplication,
-    )) {
-      return ExternalAiLaunchOutcome.openedNative;
-    }
-
-    // 3. 回落到官方网页端
-    if (await _tryLaunch(
-      fn,
-      app.webFallback,
-      LaunchMode.externalApplication,
-    )) {
-      return ExternalAiLaunchOutcome.openedWebFallback;
-    }
-
-    return ExternalAiLaunchOutcome.failed;
-  }
-}
-
-class PreferredExternalAiNotifier extends StateNotifier<ExternalAiApp> {
-  final SettingsRepository _repo;
-  bool _loaded = false;
-
-  PreferredExternalAiNotifier(this._repo)
-      : super(kChinaExternalAiApps.first) {
-    ensureLoaded();
-  }
-
-  Future<void> ensureLoaded() async {
-    if (_loaded) return;
-    _loaded = true;
+    final trimmed = scheme.trim();
+    if (trimmed.isEmpty) return false;
+    final uri = Uri.tryParse('$trimmed://');
+    if (uri == null) return false;
     try {
-      final savedId = await _repo.get(kPreferredExternalAiAppKey);
-      if (mounted) {
-        state = findExternalAiApp(savedId);
+      if (!await canLaunch(uri)) return false;
+      return await launcher(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 仅尝试拉起指定的单个原生 App，失败直接返回 false（不跳网页）。
+  static Future<bool> launchApp(
+    ExternalAiApp app, {
+    TargetPlatform? platform,
+    ExternalUriCanLaunch? canLaunch,
+    ExternalUriLauncher? uriLauncher,
+    AndroidPackageLauncher? androidPackageLauncher,
+  }) async {
+    final targetPlatform = platform ?? defaultTargetPlatform;
+
+    if (targetPlatform == TargetPlatform.android) {
+      final pkgLauncher =
+          androidPackageLauncher ?? _defaultAndroidPackageLaunch;
+      return pkgLauncher(app.androidPackage);
+    }
+
+    if (targetPlatform == TargetPlatform.iOS) {
+      final canFn = canLaunch ?? _defaultCanLaunch;
+      final launchFn = uriLauncher ?? _defaultUriLaunch;
+
+      for (final scheme in app.iosSchemes) {
+        if (await _tryLaunchIosScheme(
+          scheme,
+          canLaunch: canFn,
+          launcher: launchFn,
+        )) {
+          return true;
+        }
       }
-    } catch (_) {}
+
+      // 仅使用 externalNonBrowserApplication (universalLinksOnly: true)，
+      // 未安装对应 App 时系统直接返回 false，绝不打开 Safari。
+      if (await _tryLaunchUri(
+        launchFn,
+        app.iosUniversalLink,
+        LaunchMode.externalNonBrowserApplication,
+      )) {
+        return true;
+      }
+      return false;
+    }
+
+    return false;
   }
 
-  Future<void> select(String id) async {
-    final resolved = findExternalAiApp(id);
-    _loaded = true;
-    state = resolved;
-    try {
-      await _repo.set(kPreferredExternalAiAppKey, resolved.id);
-    } catch (_) {}
+  /// 装了哪个开哪个：优先尝试 [preferred]，若未安装则自动尝试其他候选 App。
+  static Future<ExternalAiLaunchResult> launchBestAvailable({
+    required ExternalAiApp preferred,
+    List<ExternalAiApp> candidates = kExternalAiApps,
+    TargetPlatform? platform,
+    ExternalUriCanLaunch? canLaunch,
+    ExternalUriLauncher? uriLauncher,
+    AndroidPackageLauncher? androidPackageLauncher,
+  }) async {
+    final ordered = <ExternalAiApp>[
+      preferred,
+      for (final app in candidates)
+        if (app.id != preferred.id) app,
+    ];
+
+    for (final app in ordered) {
+      final ok = await launchApp(
+        app,
+        platform: platform,
+        canLaunch: canLaunch,
+        uriLauncher: uriLauncher,
+        androidPackageLauncher: androidPackageLauncher,
+      );
+      if (ok) {
+        return ExternalAiLaunchResult(openedApp: app);
+      }
+    }
+
+    return const ExternalAiLaunchResult();
   }
 }
 
-final preferredExternalAiProvider =
-    StateNotifierProvider<PreferredExternalAiNotifier, ExternalAiApp>((ref) {
-  return PreferredExternalAiNotifier(ref.read(settingsRepositoryProvider));
+/// 当前运行平台是否支持“复制并打开外部原生 AI App”（Android 与 iOS 一致开启）。
+final externalAiLauncherSupportedProvider = Provider<bool>((ref) {
+  if (kIsWeb) return false;
+  return defaultTargetPlatform == TargetPlatform.android ||
+      defaultTargetPlatform == TargetPlatform.iOS;
 });
 
-/// 测试时可注入模拟 URI 启动器；生产环境保持 null 使用 `url_launcher`。
-final externalUriLauncherProvider = Provider<ExternalUriLauncher?>((ref) => null);
+/// 测试时可注入模拟启动器；生产环境保持 null 使用系统原生实现。
+final externalUriCanLaunchProvider =
+    Provider<ExternalUriCanLaunch?>((ref) => null);
+final externalUriLauncherProvider =
+    Provider<ExternalUriLauncher?>((ref) => null);
+final androidPackageLauncherProvider =
+    Provider<AndroidPackageLauncher?>((ref) => null);
+final externalLauncherPlatformProvider =
+    Provider<TargetPlatform?>((ref) => null);
 
-/// 复制提示词、记录偏好并跳转外部 AI。
-Future<ExternalAiLaunchOutcome> copyPromptAndLaunchExternalAi({
+/// 复制提示词并拉起外部原生 AI App（绝不回落浏览器）。
+/// - [allowFallbackToOther] 为 true 时（主按钮默认豆包点击）：优先开豆包，未安装时自动尝试 DeepSeek。
+/// - [allowFallbackToOther] 为 false 时（下拉菜单指定点击）：仅尝试拉起 [target]。
+Future<ExternalAiLaunchResult> copyPromptAndLaunchExternalAi({
   required BuildContext context,
   required WidgetRef ref,
   required String promptText,
-  required ExternalAiApp target,
+  ExternalAiApp target = kDefaultExternalAiApp,
+  bool allowFallbackToOther = true,
 }) async {
   await Clipboard.setData(ClipboardData(text: promptText));
-  await ref.read(preferredExternalAiProvider.notifier).select(target.id);
-  final launcher = ref.read(externalUriLauncherProvider);
-  final outcome = await ExternalAiLauncher.launch(target, launcher: launcher);
-  if (context.mounted) {
-    if (outcome == ExternalAiLaunchOutcome.failed) {
-      showAppToast(context, '已复制全部内容，请手动打开${target.name}粘贴');
+
+  final platform = ref.read(externalLauncherPlatformProvider);
+  final canLaunch = ref.read(externalUriCanLaunchProvider);
+  final uriLauncher = ref.read(externalUriLauncherProvider);
+  final pkgLauncher = ref.read(androidPackageLauncherProvider);
+
+  final ExternalAiLaunchResult result;
+  if (allowFallbackToOther) {
+    result = await ExternalAiLauncher.launchBestAvailable(
+      preferred: target,
+      platform: platform,
+      canLaunch: canLaunch,
+      uriLauncher: uriLauncher,
+      androidPackageLauncher: pkgLauncher,
+    );
+  } else {
+    final ok = await ExternalAiLauncher.launchApp(
+      target,
+      platform: platform,
+      canLaunch: canLaunch,
+      uriLauncher: uriLauncher,
+      androidPackageLauncher: pkgLauncher,
+    );
+    result = ExternalAiLaunchResult(openedApp: ok ? target : null);
+  }
+
+  if (result.openedApp != null) {
+    if (context.mounted) {
+      showAppToast(context, '已复制全部内容，正在打开${result.openedApp!.name}');
+    }
+  } else if (context.mounted) {
+    if (allowFallbackToOther) {
+      showAppToast(context, '已复制全部内容，未检测到豆包或 DeepSeek，请手动打开粘贴');
     } else {
-      showAppToast(context, '已复制全部内容，正在打开${target.name}');
+      showAppToast(context, '已复制全部内容，未检测到${target.name}，请手动打开粘贴');
     }
   }
-  return outcome;
+
+  return result;
 }

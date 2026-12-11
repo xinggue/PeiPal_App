@@ -5,7 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:peipal/presentation/widgets/common/app_toast.dart';
 
-import '../../../providers/storefront_compliance_provider.dart';
+import '../../../data/services/external_ai_launcher.dart';
 import 'copy_and_launch_ai_button.dart';
 
 /// 弹出独立窗口查看拼接好的完整病历对话内容（供手动复制到外部 AI）
@@ -18,7 +18,8 @@ void showManualPromptPreviewDialog({
     context: context,
     builder: (ctx) => Consumer(
       builder: (ctx, ref, _) {
-        final isRestricted = ref.watch(isChinaAiRestrictedProvider);
+        final supportsExternalLauncher =
+            ref.watch(externalAiLauncherSupportedProvider);
         return AlertDialog(
           title: Row(
             children: [
@@ -60,8 +61,8 @@ void showManualPromptPreviewDialog({
                       const SizedBox(width: 6),
                       Expanded(
                         child: Text(
-                          isRestricted
-                              ? '已整理所有材料与要求。点击「复制并打开」直达常用 AI，在输入框粘贴发送，将回复贴回即可。'
+                          supportsExternalLauncher
+                              ? '已整理所有材料与要求。点击「复制并打开」直达豆包或 DeepSeek，在输入框粘贴发送，将回复贴回即可。'
                               : '已整理所有材料与要求。点击下方「复制全部内容」发送给豆包、Deepseek或网页版 AI，生成后将回答贴回即可。',
                           style: const TextStyle(
                               fontSize: 11.5, color: Colors.black87),
@@ -108,7 +109,7 @@ void showManualPromptPreviewDialog({
             ),
           ),
           actions: [
-            if (isRestricted) ...[
+            if (supportsExternalLauncher) ...[
               CopyAndLaunchAiButton(promptText: promptText),
               OutlinedButton.icon(
                 icon: const Icon(Icons.copy, size: 15),

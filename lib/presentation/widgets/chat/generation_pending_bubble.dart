@@ -5,8 +5,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../data/services/task/task_center.dart';
-import '../../../providers/storefront_compliance_provider.dart';
 import '../../pages/chat/generation_run_page.dart';
+import '../../../data/services/external_ai_launcher.dart';
 import 'copy_and_launch_ai_button.dart';
 import 'manual_prompt_preview_dialog.dart';
 
@@ -325,7 +325,8 @@ class _GenerationPendingBubbleState
 
   /// 手动模式卡片：点击可查看完整对话内容，支持贴回答案
   Widget _buildManualContent(BuildContext context, String templateName) {
-    final isRestricted = ref.watch(isChinaAiRestrictedProvider);
+    final supportsExternalLauncher =
+        ref.watch(externalAiLauncherSupportedProvider);
     final promptText = widget.task.manualPrompt ?? '';
 
     return InkWell(
@@ -409,7 +410,7 @@ class _GenerationPendingBubbleState
               ),
             ],
           ),
-          if (isRestricted && promptText.isNotEmpty) ...[
+          if (supportsExternalLauncher && promptText.isNotEmpty) ...[
             const SizedBox(height: 6),
             CopyAndLaunchAiButton(
               promptText: promptText,

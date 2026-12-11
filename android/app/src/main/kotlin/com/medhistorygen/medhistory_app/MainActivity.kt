@@ -26,6 +26,7 @@ import java.util.UUID
 class MainActivity : FlutterActivity() {
     private val channelName = "com.xinggue.docmasterPei/config_file"
     private val backgroundChannelName = "com.xinggue.docmasterPei/background_task"
+    private val externalAppChannelName = "com.xinggue.docmasterPei/external_app"
     private var pendingSaveContent: String? = null
     private var pendingSaveSourcePath: String? = null
     private var pendingSaveResult: MethodChannel.Result? = null
@@ -209,6 +210,32 @@ class MainActivity : FlutterActivity() {
                     "requestIgnoreBatteryOptimizations" -> {
                         requestBatteryOptimizationExemption()
                         result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, externalAppChannelName)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "launchPackage" -> {
+                        val pkg = call.argument<String>("packageName")?.trim()
+                        if (pkg.isNullOrEmpty()) {
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            val launchIntent = packageManager.getLaunchIntentForPackage(pkg)
+                            if (launchIntent != null) {
+                                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                startActivity(launchIntent)
+                                result.success(true)
+                            } else {
+                                result.success(false)
+                            }
+                        } catch (_: Exception) {
+                            result.success(false)
+                        }
                     }
                     else -> result.notImplemented()
                 }
