@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -89,6 +91,7 @@ class DiffSummaryBanner extends StatelessWidget {
   final VoidCallback onRevertAll;
   final bool filterChangesOnly;
   final ValueChanged<bool>? onToggleFilterChanges;
+  final bool pinned;
 
   const DiffSummaryBanner({
     super.key,
@@ -99,6 +102,7 @@ class DiffSummaryBanner extends StatelessWidget {
     required this.onRevertAll,
     this.filterChangesOnly = false,
     this.onToggleFilterChanges,
+    this.pinned = false,
   });
 
   int get totalCount => addedCount + modifiedCount + clearedCount;
@@ -117,28 +121,45 @@ class DiffSummaryBanner extends StatelessWidget {
     final detail = parts.join('，');
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 14),
-      padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
-      decoration: BoxDecoration(
-        color: cs.primaryContainer.withValues(alpha: 0.45),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: cs.primary.withValues(alpha: 0.35),
-          width: 1.2,
-        ),
-      ),
+      margin: pinned ? EdgeInsets.zero : const EdgeInsets.only(bottom: 14),
+      padding: pinned
+          ? const EdgeInsets.fromLTRB(14, 9, 14, 9)
+          : const EdgeInsets.fromLTRB(12, 10, 10, 10),
+      decoration: pinned
+          ? BoxDecoration(
+              color: Color.alphaBlend(
+                cs.primaryContainer.withValues(alpha: 0.42),
+                cs.surface,
+              ),
+              border: Border(
+                bottom: BorderSide(
+                  color: cs.primary.withValues(alpha: 0.22),
+                  width: 1,
+                ),
+              ),
+            )
+          : BoxDecoration(
+              color: cs.primaryContainer.withValues(alpha: 0.45),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: cs.primary.withValues(alpha: 0.35),
+                width: 1.2,
+              ),
+            ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Icon(Icons.auto_awesome, size: 17, color: cs.primary),
+              Icon(Icons.auto_awesome, size: 16, color: cs.primary),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
                   'AI 已更新 $totalCount 项（$detail）',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 13.5,
+                    fontSize: 13,
                     fontWeight: FontWeight.w600,
                     color: cs.onSurface,
                   ),
@@ -150,11 +171,11 @@ class DiffSummaryBanner extends StatelessWidget {
                   onTap: () => onToggleFilterChanges!(!filterChangesOnly),
                   child: Container(
                     padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
                     decoration: BoxDecoration(
                       color: filterChangesOnly
                           ? cs.primary
-                          : cs.surface.withValues(alpha: 0.8),
+                          : cs.surface.withValues(alpha: 0.85),
                       borderRadius: BorderRadius.circular(6),
                       border: Border.all(
                         color: cs.primary.withValues(alpha: 0.3),
@@ -174,27 +195,46 @@ class DiffSummaryBanner extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Row(
-            mainAxisAlignment: MainAxisAlignment.end,
             children: [
-              TextButton.icon(
-                style: TextButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  foregroundColor: Colors.red.shade700,
+              Expanded(
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    foregroundColor: Colors.red.shade700,
+                    backgroundColor: cs.surface.withValues(alpha: 0.75),
+                    side: BorderSide(
+                      color: Colors.red.shade300,
+                    ),
+                  ),
+                  onPressed: onRevertAll,
+                  icon: const Icon(Icons.undo_rounded, size: 15),
+                  label: const Text(
+                    '全部撤回',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                  ),
                 ),
-                onPressed: onRevertAll,
-                icon: const Icon(Icons.undo_rounded, size: 15),
-                label: const Text('全部撤回', style: TextStyle(fontSize: 12.5)),
               ),
-              const SizedBox(width: 6),
-              FilledButton.icon(
-                style: FilledButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
+              const SizedBox(width: 10),
+              Expanded(
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                  ),
+                  onPressed: onAcceptAll,
+                  icon: const Icon(Icons.check_rounded, size: 15),
+                  label: const Text(
+                    '全部采纳',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                  ),
                 ),
-                onPressed: onAcceptAll,
-                icon: const Icon(Icons.check_rounded, size: 15),
-                label: const Text('全部采纳', style: TextStyle(fontSize: 12.5)),
               ),
             ],
           ),
@@ -417,11 +457,9 @@ class _InlineBeforePreviewBoxState
   }
 }
 
-/// Unified outer container that visually groups the side-by-side red (original)
-/// vs green (AI suggestion) picker WITH the real editable input widget below.
-/// Selecting either side switches the active border/background color of the
-/// outer frame AND updates the live editor below; tapping 「确定保留」 commits
-/// the currently selected (and optionally hand-edited) value.
+/// Seamless L-shaped (folder-tab) diff picker that visually merges whichever
+/// side (Left red = original, Right green = AI new) is selected directly into
+/// the full-width live editor panel below, with zero redundant outer wrappers.
 class LinkedDiffEditorBox extends ConsumerWidget {
   final String beforeText;
   final String afterText;
@@ -432,6 +470,22 @@ class LinkedDiffEditorBox extends ConsumerWidget {
   final VoidCallback onSelectAfter;
   final VoidCallback onConfirmSelection;
   final Widget editorChild;
+
+  static const double _gap = 8.0;
+  static const double _unselectedBottomGap = 7.0;
+  static const double _radius = 10.0;
+  static const double _innerRadius = 6.0;
+  static const double _strokeWidth = 1.6;
+
+  static const _redFill = Color(0xFFFEF2F2);
+  static const _redBorderSoft = Color(0xFFFCA5A5);
+  static const _redBorderActive = Color(0xFFDC2626);
+  static const _redAccent = Color(0xFFB91C1C);
+
+  static const _greenFill = Color(0xFFECFDF5);
+  static const _greenBorderSoft = Color(0xFF86EFAC);
+  static const _greenBorderActive = Color(0xFF16A34A);
+  static const _greenAccent = Color(0xFF15803D);
 
   const LinkedDiffEditorBox({
     super.key,
@@ -462,169 +516,199 @@ class LinkedDiffEditorBox extends ConsumerWidget {
       catalogNames: catalogNames,
     );
 
-    final outerBg = isAfterSelected
-        ? const Color(0xFFF0FDF4).withValues(alpha: 0.65)
-        : const Color(0xFFFEF2F2).withValues(alpha: 0.65);
-    final outerBorder = isAfterSelected
-        ? const Color(0xFF4ADE80)
-        : const Color(0xFFF87171);
-    final outerAccent = isAfterSelected
-        ? const Color(0xFF15803D)
-        : const Color(0xFFB91C1C);
+    final activeFill = isAfterSelected ? _greenFill : _redFill;
+    final activeBorder = isAfterSelected ? _greenBorderActive : _redBorderActive;
+    final activeAccent = isAfterSelected ? _greenAccent : _redAccent;
 
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 180),
-      curve: Curves.easeOut,
-      padding: const EdgeInsets.all(8),
-      decoration: BoxDecoration(
-        color: outerBg,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: outerBorder, width: 1.5),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          IntrinsicHeight(
-            child: Row(
+    final leftWidget = isAfterSelected
+        ? Padding(
+            padding: const EdgeInsets.only(bottom: _unselectedBottomGap),
+            child: _UnselectedSideCard(
+              label: beforeLabel,
+              body: cleanBefore.isEmpty ? '（原为空）' : cleanBefore,
+              isPlaceholder: cleanBefore.isEmpty,
+              bgColor: _redFill,
+              borderColor: _redBorderSoft,
+              accentColor: _redAccent,
+              actionText: '留原版',
+              onTap: onSelectBefore,
+            ),
+          )
+        : _SelectedConnectedTab(
+            label: beforeLabel,
+            body: cleanBefore.isEmpty ? '（原为空）' : cleanBefore,
+            isPlaceholder: cleanBefore.isEmpty,
+            isRightTab: false,
+            fillColor: _redFill,
+            borderColor: _redBorderActive,
+            accentColor: _redAccent,
+            selectedText: '已选原版',
+            radius: _radius,
+            innerRadius: _innerRadius,
+            strokeWidth: _strokeWidth,
+            onTap: onSelectBefore,
+          );
+
+    final rightWidget = isAfterSelected
+        ? _SelectedConnectedTab(
+            label: afterLabel,
+            body: cleanAfter.isEmpty ? '（建议清空）' : cleanAfter,
+            isPlaceholder: cleanAfter.isEmpty,
+            isRightTab: true,
+            fillColor: _greenFill,
+            borderColor: _greenBorderActive,
+            accentColor: _greenAccent,
+            selectedText: '已选新版',
+            radius: _radius,
+            innerRadius: _innerRadius,
+            strokeWidth: _strokeWidth,
+            onTap: onSelectAfter,
+          )
+        : Padding(
+            padding: const EdgeInsets.only(bottom: _unselectedBottomGap),
+            child: _UnselectedSideCard(
+              label: afterLabel,
+              body: cleanAfter.isEmpty ? '（建议清空）' : cleanAfter,
+              isPlaceholder: cleanAfter.isEmpty,
+              bgColor: _greenFill,
+              borderColor: _greenBorderSoft,
+              accentColor: _greenAccent,
+              actionText: '留新版',
+              onTap: onSelectAfter,
+            ),
+          );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(child: leftWidget),
+              const SizedBox(width: _gap),
+              Expanded(child: rightWidget),
+            ],
+          ),
+        ),
+        CustomPaint(
+          painter: _ConnectedBodyPainter(
+            fillColor: activeFill,
+            borderColor: activeBorder,
+            connectFromRight: isAfterSelected,
+            gap: _gap,
+            radius: _radius,
+            innerRadius: _innerRadius,
+            strokeWidth: _strokeWidth,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Expanded(
-                  child: _LinkedSideCard(
-                    label: beforeLabel,
-                    body: cleanBefore.isEmpty ? '（原为空）' : cleanBefore,
-                    isPlaceholder: cleanBefore.isEmpty,
-                    isSelected: !isAfterSelected,
-                    bgColor: const Color(0xFFFEF2F2),
-                    borderColor: const Color(0xFFFCA5A5),
-                    activeBorderColor: const Color(0xFFDC2626),
-                    accentColor: const Color(0xFFB91C1C),
-                    selectedText: '已选原版',
-                    unselectedText: '留原版',
-                    onTap: onSelectBefore,
-                  ),
+                Row(
+                  children: [
+                    Icon(
+                      isAfterSelected
+                          ? Icons.subdirectory_arrow_left_rounded
+                          : Icons.subdirectory_arrow_right_rounded,
+                      size: 14,
+                      color: activeAccent,
+                    ),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Text(
+                        isAfterSelected
+                            ? '当前生效：AI 新版（可直接修改）'
+                            : '当前生效：原内容（可直接修改）',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: activeAccent,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(6),
+                      onTap: onConfirmSelection,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 3.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: activeAccent,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.check_rounded,
+                              size: 13,
+                              color: Colors.white,
+                            ),
+                            SizedBox(width: 3),
+                            Text(
+                              '确定保留',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: _LinkedSideCard(
-                    label: afterLabel,
-                    body: cleanAfter.isEmpty ? '（建议清空）' : cleanAfter,
-                    isPlaceholder: cleanAfter.isEmpty,
-                    isSelected: isAfterSelected,
-                    bgColor: const Color(0xFFF0FDF4),
-                    borderColor: const Color(0xFF86EFAC),
-                    activeBorderColor: const Color(0xFF16A34A),
-                    accentColor: const Color(0xFF15803D),
-                    selectedText: '已选新版',
-                    unselectedText: '留新版',
-                    onTap: onSelectAfter,
-                  ),
-                ),
+                const SizedBox(height: 6),
+                editorChild,
               ],
             ),
           ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Icon(
-                Icons.subdirectory_arrow_right_rounded,
-                size: 14,
-                color: outerAccent,
-              ),
-              const SizedBox(width: 4),
-              Expanded(
-                child: Text(
-                  isAfterSelected
-                      ? '当前生效：AI 新版（可直接修改）'
-                      : '当前生效：原内容（可直接修改）',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    color: outerAccent,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              InkWell(
-                borderRadius: BorderRadius.circular(6),
-                onTap: onConfirmSelection,
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
-                  decoration: BoxDecoration(
-                    color: outerAccent,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.check_rounded, size: 13, color: Colors.white),
-                      SizedBox(width: 3),
-                      Text(
-                        '确定保留',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          editorChild,
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
 
-class _LinkedSideCard extends StatelessWidget {
+class _UnselectedSideCard extends StatelessWidget {
   final String label;
   final String body;
   final bool isPlaceholder;
-  final bool isSelected;
   final Color bgColor;
   final Color borderColor;
-  final Color activeBorderColor;
   final Color accentColor;
-  final String selectedText;
-  final String unselectedText;
+  final String actionText;
   final VoidCallback onTap;
 
-  const _LinkedSideCard({
+  const _UnselectedSideCard({
     required this.label,
     required this.body,
     required this.isPlaceholder,
-    required this.isSelected,
     required this.bgColor,
     required this.borderColor,
-    required this.activeBorderColor,
     required this.accentColor,
-    required this.selectedText,
-    required this.unselectedText,
+    required this.actionText,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
     return InkWell(
-      borderRadius: BorderRadius.circular(9),
+      borderRadius: BorderRadius.circular(10),
       onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
+      child: Container(
         padding: const EdgeInsets.fromLTRB(9, 7, 9, 8),
         decoration: BoxDecoration(
-          color: isSelected ? Colors.white : bgColor.withValues(alpha: 0.72),
-          borderRadius: BorderRadius.circular(9),
-          border: Border.all(
-            color: isSelected ? activeBorderColor : borderColor,
-            width: isSelected ? 1.8 : 1,
-          ),
+          color: bgColor.withValues(alpha: 0.72),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: borderColor, width: 1),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -647,31 +731,25 @@ class _LinkedSideCard extends StatelessWidget {
                   padding:
                       const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                   decoration: BoxDecoration(
-                    color: isSelected
-                        ? activeBorderColor
-                        : Colors.white.withValues(alpha: 0.85),
+                    color: Colors.white.withValues(alpha: 0.9),
                     borderRadius: BorderRadius.circular(6),
-                    border: Border.all(
-                      color: isSelected ? activeBorderColor : borderColor,
-                    ),
+                    border: Border.all(color: borderColor),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(
-                        isSelected
-                            ? Icons.check_circle_rounded
-                            : Icons.radio_button_unchecked,
+                        Icons.radio_button_unchecked,
                         size: 12,
-                        color: isSelected ? Colors.white : accentColor,
+                        color: accentColor,
                       ),
                       const SizedBox(width: 2.5),
                       Text(
-                        isSelected ? selectedText : unselectedText,
+                        actionText,
                         style: TextStyle(
                           fontSize: 10.5,
                           fontWeight: FontWeight.w600,
-                          color: isSelected ? Colors.white : accentColor,
+                          color: accentColor,
                         ),
                       ),
                     ],
@@ -687,7 +765,7 @@ class _LinkedSideCard extends StatelessWidget {
                 height: 1.4,
                 color: isPlaceholder
                     ? accentColor.withValues(alpha: 0.65)
-                    : const Color(0xFF1E293B),
+                    : const Color(0xFF334155),
               ),
             ),
           ],
@@ -695,4 +773,379 @@ class _LinkedSideCard extends StatelessWidget {
       ),
     );
   }
+}
+
+class _SelectedConnectedTab extends StatelessWidget {
+  final String label;
+  final String body;
+  final bool isPlaceholder;
+  final bool isRightTab;
+  final Color fillColor;
+  final Color borderColor;
+  final Color accentColor;
+  final String selectedText;
+  final double radius;
+  final double innerRadius;
+  final double strokeWidth;
+  final VoidCallback onTap;
+
+  const _SelectedConnectedTab({
+    required this.label,
+    required this.body,
+    required this.isPlaceholder,
+    required this.isRightTab,
+    required this.fillColor,
+    required this.borderColor,
+    required this.accentColor,
+    required this.selectedText,
+    required this.radius,
+    required this.innerRadius,
+    required this.strokeWidth,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: CustomPaint(
+        painter: _ConnectedTabPainter(
+          fillColor: fillColor,
+          borderColor: borderColor,
+          isRightTab: isRightTab,
+          radius: radius,
+          innerRadius: innerRadius,
+          strokeWidth: strokeWidth,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(9, 7, 9, 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: accentColor,
+                      ),
+                    ),
+                  ),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: borderColor,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.check_circle_rounded,
+                          size: 12,
+                          color: Colors.white,
+                        ),
+                        const SizedBox(width: 2.5),
+                        Text(
+                          selectedText,
+                          style: const TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 5),
+              Text(
+                body,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.4,
+                  color: isPlaceholder
+                      ? accentColor.withValues(alpha: 0.65)
+                      : const Color(0xFF0F172A),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ConnectedTabPainter extends CustomPainter {
+  final Color fillColor;
+  final Color borderColor;
+  final bool isRightTab;
+  final double radius;
+  final double innerRadius;
+  final double strokeWidth;
+
+  const _ConnectedTabPainter({
+    required this.fillColor,
+    required this.borderColor,
+    required this.isRightTab,
+    required this.radius,
+    required this.innerRadius,
+    required this.strokeWidth,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    if (w <= 0 || h <= 0) return;
+
+    final d = strokeWidth / 2;
+    final r = radius.clamp(d + 1, math.min(w / 2, h)).toDouble();
+    final innerR = innerRadius.clamp(0.0, math.max(0.0, h - r)).toDouble();
+    final elbowY = h + d - innerR;
+
+    final fillPaint = Paint()
+      ..color = fillColor
+      ..style = PaintingStyle.fill;
+
+    final fillPath = Path()
+      ..moveTo(d, h + 1.0)
+      ..lineTo(d, r)
+      ..arcToPoint(Offset(r, d), radius: Radius.circular(r - d), clockwise: true)
+      ..lineTo(w - r, d)
+      ..arcToPoint(
+        Offset(w - d, r),
+        radius: Radius.circular(r - d),
+        clockwise: true,
+      )
+      ..lineTo(w - d, h + 1.0)
+      ..close();
+    canvas.drawPath(fillPath, fillPaint);
+
+    final strokePaint = Paint()
+      ..color = borderColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    final strokePath = Path()
+      ..moveTo(d, isRightTab ? elbowY : h)
+      ..lineTo(d, r)
+      ..arcToPoint(Offset(r, d), radius: Radius.circular(r - d), clockwise: true)
+      ..lineTo(w - r, d)
+      ..arcToPoint(
+        Offset(w - d, r),
+        radius: Radius.circular(r - d),
+        clockwise: true,
+      )
+      ..lineTo(w - d, isRightTab ? h : elbowY);
+    canvas.drawPath(strokePath, strokePaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _ConnectedTabPainter old) =>
+      old.fillColor != fillColor ||
+      old.borderColor != borderColor ||
+      old.isRightTab != isRightTab ||
+      old.radius != radius ||
+      old.innerRadius != innerRadius ||
+      old.strokeWidth != strokeWidth;
+}
+
+class _ConnectedBodyPainter extends CustomPainter {
+  final Color fillColor;
+  final Color borderColor;
+  final bool connectFromRight;
+  final double gap;
+  final double radius;
+  final double innerRadius;
+  final double strokeWidth;
+
+  const _ConnectedBodyPainter({
+    required this.fillColor,
+    required this.borderColor,
+    required this.connectFromRight,
+    required this.gap,
+    required this.radius,
+    required this.innerRadius,
+    required this.strokeWidth,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    if (w <= 0 || h <= 0) return;
+
+    final d = strokeWidth / 2;
+    final r = radius.clamp(d + 1, math.min(w / 4, h / 2)).toDouble();
+    final innerR = innerRadius.clamp(0.0, gap).toDouble();
+
+    final fillPaint = Paint()
+      ..color = fillColor
+      ..style = PaintingStyle.fill;
+
+    final strokePaint = Paint()
+      ..color = borderColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    if (connectFromRight) {
+      final tabLeftX = (w + gap) / 2 + d;
+      final elbowY = d - innerR;
+
+      final fillPath = Path()
+        ..moveTo(tabLeftX, elbowY)
+        ..arcToPoint(
+          Offset(tabLeftX - innerR, d),
+          radius: Radius.circular(innerR),
+          clockwise: true,
+        )
+        ..lineTo(r, d)
+        ..arcToPoint(
+          Offset(d, r),
+          radius: Radius.circular(r - d),
+          clockwise: false,
+        )
+        ..lineTo(d, h - r)
+        ..arcToPoint(
+          Offset(r, h - d),
+          radius: Radius.circular(r - d),
+          clockwise: false,
+        )
+        ..lineTo(w - r, h - d)
+        ..arcToPoint(
+          Offset(w - d, h - r),
+          radius: Radius.circular(r - d),
+          clockwise: false,
+        )
+        ..lineTo(w - d, -1.0)
+        ..lineTo(tabLeftX, -1.0)
+        ..close();
+      canvas.drawPath(fillPath, fillPaint);
+
+      // Cover any subpixel hairline at the tab-to-body join
+      canvas.drawRect(
+        Rect.fromLTRB(tabLeftX + d, -1.5, w - strokeWidth, 1.5),
+        fillPaint,
+      );
+
+      final strokePath = Path()
+        ..moveTo(tabLeftX, elbowY)
+        ..arcToPoint(
+          Offset(tabLeftX - innerR, d),
+          radius: Radius.circular(innerR),
+          clockwise: true,
+        )
+        ..lineTo(r, d)
+        ..arcToPoint(
+          Offset(d, r),
+          radius: Radius.circular(r - d),
+          clockwise: false,
+        )
+        ..lineTo(d, h - r)
+        ..arcToPoint(
+          Offset(r, h - d),
+          radius: Radius.circular(r - d),
+          clockwise: false,
+        )
+        ..lineTo(w - r, h - d)
+        ..arcToPoint(
+          Offset(w - d, h - r),
+          radius: Radius.circular(r - d),
+          clockwise: false,
+        )
+        ..lineTo(w - d, 0);
+      canvas.drawPath(strokePath, strokePaint);
+    } else {
+      final tabRightX = (w - gap) / 2 - d;
+      final elbowY = d - innerR;
+
+      final fillPath = Path()
+        ..moveTo(d, -1.0)
+        ..lineTo(d, h - r)
+        ..arcToPoint(
+          Offset(r, h - d),
+          radius: Radius.circular(r - d),
+          clockwise: false,
+        )
+        ..lineTo(w - r, h - d)
+        ..arcToPoint(
+          Offset(w - d, h - r),
+          radius: Radius.circular(r - d),
+          clockwise: false,
+        )
+        ..lineTo(w - d, r)
+        ..arcToPoint(
+          Offset(w - r, d),
+          radius: Radius.circular(r - d),
+          clockwise: false,
+        )
+        ..lineTo(tabRightX + innerR, d)
+        ..arcToPoint(
+          Offset(tabRightX, elbowY),
+          radius: Radius.circular(innerR),
+          clockwise: true,
+        )
+        ..lineTo(tabRightX, -1.0)
+        ..close();
+      canvas.drawPath(fillPath, fillPaint);
+
+      // Cover any subpixel hairline at the tab-to-body join
+      canvas.drawRect(
+        Rect.fromLTRB(strokeWidth, -1.5, tabRightX - d, 1.5),
+        fillPaint,
+      );
+
+      final strokePath = Path()
+        ..moveTo(d, 0)
+        ..lineTo(d, h - r)
+        ..arcToPoint(
+          Offset(r, h - d),
+          radius: Radius.circular(r - d),
+          clockwise: false,
+        )
+        ..lineTo(w - r, h - d)
+        ..arcToPoint(
+          Offset(w - d, h - r),
+          radius: Radius.circular(r - d),
+          clockwise: false,
+        )
+        ..lineTo(w - d, r)
+        ..arcToPoint(
+          Offset(w - r, d),
+          radius: Radius.circular(r - d),
+          clockwise: false,
+        )
+        ..lineTo(tabRightX + innerR, d)
+        ..arcToPoint(
+          Offset(tabRightX, elbowY),
+          radius: Radius.circular(innerR),
+          clockwise: true,
+        );
+      canvas.drawPath(strokePath, strokePaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _ConnectedBodyPainter old) =>
+      old.fillColor != fillColor ||
+      old.borderColor != borderColor ||
+      old.connectFromRight != connectFromRight ||
+      old.gap != gap ||
+      old.radius != radius ||
+      old.innerRadius != innerRadius ||
+      old.strokeWidth != strokeWidth;
 }

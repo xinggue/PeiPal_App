@@ -1113,369 +1113,12 @@ class _ContentTemplateEditorPageState
         bottomNavigationBar: (!widget.isReadOnly && !isAiRestricted)
             ? _buildBottomAiBar(cs)
             : null,
-        body: ListView(
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 28),
+        body: Column(
           children: [
-            // Prominent animated top AI Assistant entry button above template name
-            if (!widget.isReadOnly && !isAiRestricted) ...[
-              AiAssistantHeroCard(
-                isSending: _aiSession.isSending,
-                statusText: _liveAiStatusText(),
-                turnCount: _aiSession.userTurnCount,
-                onTap: () => _openAiChatSheet(),
-              ),
-              const SizedBox(height: 12),
-            ],
-
-            // Overview Card
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: cs.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: globalDiff != null && globalDiff.hasChange
-                      ? const Color(0xFF86EFAC)
-                      : cs.outlineVariant.withValues(alpha: 0.5),
-                  width: globalDiff != null && globalDiff.hasChange ? 1.4 : 1,
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // Top info bar: Structure badge + filled count + usage + 试生成
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      InkWell(
-                        onTap: widget.isReadOnly
-                            ? null
-                            : () => context.push('/templates/${st.id}/edit'),
-                        borderRadius: BorderRadius.circular(6),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: cs.primaryContainer.withValues(alpha: 0.5),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.schema_outlined,
-                                  size: 14, color: cs.primary),
-                              const SizedBox(width: 5),
-                              Text(
-                                st.name,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: cs.primary,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: _filledFieldCount == st.slots.length &&
-                                  st.slots.isNotEmpty
-                              ? Colors.green.withValues(alpha: 0.12)
-                              : cs.surfaceContainerHighest
-                                  .withValues(alpha: 0.6),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Text(
-                          '已填 $_filledFieldCount / ${st.slots.length}',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w500,
-                            color: _filledFieldCount == st.slots.length &&
-                                    st.slots.isNotEmpty
-                                ? Colors.green.shade700
-                                : cs.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                      if (_isEditing && !widget.isReadOnly)
-                        InkWell(
-                          borderRadius: BorderRadius.circular(12),
-                          onTap: () => _openDryRunSheet(initialTab: 1),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 3,
-                            ),
-                            decoration: BoxDecoration(
-                              color: cs.surface,
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: cs.outlineVariant.withValues(alpha: 0.6),
-                              ),
-                            ),
-                            child: Text(
-                              '已生成 ${linkedRecords.length} 份 ›',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: cs.onSurfaceVariant,
-                              ),
-                            ),
-                          ),
-                        ),
-                      if (!widget.isReadOnly && !isAiRestricted)
-                        InkWell(
-                          borderRadius: BorderRadius.circular(12),
-                          onTap: () => _openDryRunSheet(initialTab: 0),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 3,
-                            ),
-                            decoration: BoxDecoration(
-                              color: cs.primary.withValues(alpha: 0.1),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.play_arrow_rounded,
-                                  size: 14,
-                                  color: cs.primary,
-                                ),
-                                const SizedBox(width: 2),
-                                Text(
-                                  '试生成',
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: cs.primary,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-
-                  // Template Name
-                  Row(
-                    children: [
-                      Text(
-                        '模板名称',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: cs.onSurfaceVariant,
-                        ),
-                      ),
-                      const Text(
-                        ' *',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.red,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 5),
-                  TextField(
-                    controller: _nameCtrl,
-                    readOnly: widget.isReadOnly,
-                    style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                    ),
-                    decoration: InputDecoration(
-                      hintText: '例如：通用模板、冠心病、结肠息肉…',
-                      hintStyle: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.normal,
-                        color: cs.onSurfaceVariant.withValues(alpha: 0.5),
-                      ),
-                      filled: true,
-                      fillColor: cs.surface,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(9),
-                        borderSide: BorderSide(
-                          color: cs.outlineVariant.withValues(alpha: 0.6),
-                        ),
-                      ),
-                      enabledBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(9),
-                        borderSide: BorderSide(
-                          color: cs.outlineVariant.withValues(alpha: 0.6),
-                        ),
-                      ),
-                      isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  // Global Guidance
-                  Row(
-                    children: [
-                      Icon(
-                        Icons.tune_rounded,
-                        size: 14,
-                        color: cs.onSurfaceVariant,
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        '全文撰写要求（可选）',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: cs.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Builder(
-                    builder: (_) {
-                      final field = TextField(
-                        controller: _globalGuidanceCtrl,
-                        readOnly: widget.isReadOnly,
-                        maxLines: 3,
-                        minLines: 1,
-                        style: const TextStyle(fontSize: 13.5),
-                        decoration: InputDecoration(
-                          hintText: '整体口吻、格式规范、注意事项等…',
-                          hintStyle: TextStyle(
-                            fontSize: 13,
-                            color: cs.onSurfaceVariant.withValues(alpha: 0.5),
-                          ),
-                          filled: true,
-                          fillColor: cs.surface,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(9),
-                            borderSide: BorderSide(
-                              color: cs.outlineVariant.withValues(alpha: 0.6),
-                            ),
-                          ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(9),
-                            borderSide: BorderSide(
-                              color: cs.outlineVariant.withValues(alpha: 0.6),
-                            ),
-                          ),
-                          isDense: true,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                        ),
-                      );
-                      if (globalDiff != null && globalDiff.hasChange) {
-                        return LinkedDiffEditorBox(
-                          beforeText: globalDiff.beforeText,
-                          afterText: globalDiff.afterText,
-                          beforeLabel: '原全文要求',
-                          afterLabel: 'AI 新版',
-                          isAfterSelected: _globalGuidanceUseAfter,
-                          onSelectBefore: () => setState(() {
-                            _globalGuidanceUseAfter = false;
-                            _globalGuidanceCtrl.text = _beforeGlobalGuidance!;
-                          }),
-                          onSelectAfter: () => setState(() {
-                            _globalGuidanceUseAfter = true;
-                            _globalGuidanceCtrl.text =
-                                _aiGlobalGuidanceCandidate!;
-                          }),
-                          onConfirmSelection: () => setState(() {
-                            _beforeGlobalGuidance = null;
-                            _aiGlobalGuidanceCandidate = null;
-                            _globalGuidanceUseAfter = true;
-                          }),
-                          editorChild: field,
-                        );
-                      }
-                      return field;
-                    },
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 12),
-
-            // Multi-round AI Undo & Re-compare bar
-            if (!widget.isReadOnly && _aiUndoStack.isNotEmpty)
-              Container(
-                margin: const EdgeInsets.only(bottom: 10),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: BoxDecoration(
-                  color: cs.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: cs.outlineVariant.withValues(alpha: 0.45),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Icon(Icons.history_rounded,
-                        size: 15, color: cs.onSurfaceVariant),
-                    const SizedBox(width: 6),
-                    Text(
-                      'AI 修改记录 (${_aiUndoStack.length} 轮)',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: cs.onSurfaceVariant,
-                      ),
-                    ),
-                    const Spacer(),
-                    if (_totalDiffCount == 0)
-                      TextButton(
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        onPressed: _reopenLastAiDiff,
-                        child: const Text(
-                          '重看末次对比',
-                          style: TextStyle(fontSize: 12),
-                        ),
-                      ),
-                    TextButton(
-                      style: TextButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        minimumSize: Size.zero,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        foregroundColor: Colors.red.shade700,
-                      ),
-                      onPressed: _undoLastAiTurn,
-                      child: const Text(
-                        '撤回上次修改',
-                        style: TextStyle(fontSize: 12),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-
-            // Pending Diff Summary Banner
+            // Pinned batch AI diff review bar at the very top whenever diffs exist
             if (_totalDiffCount > 0)
               DiffSummaryBanner(
+                pinned: true,
                 addedCount: _addedDiffCount,
                 modifiedCount: _modifiedDiffCount,
                 clearedCount: _clearedDiffCount,
@@ -1490,99 +1133,508 @@ class _ContentTemplateEditorPageState
                   });
                 },
               ),
-
-            // Stale fields alert
-            if (staleKeys.isNotEmpty)
-              Container(
-                padding: const EdgeInsets.all(12),
-                margin: const EdgeInsets.only(bottom: 14),
-                decoration: BoxDecoration(
-                  color: Colors.red.withValues(alpha: 0.08),
-                  border: Border.all(color: Colors.red.withValues(alpha: 0.3)),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.warning_amber_rounded,
-                        color: Colors.red, size: 20),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        '文书类型已删除了 ${staleKeys.length} 个旧字段：${staleKeys.join(", ")}',
-                        style: const TextStyle(fontSize: 12, color: Colors.red),
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: _pruneStaleSlots,
-                      child: const Text(
-                        '一键清理',
-                        style: TextStyle(color: Colors.red, fontSize: 12.5),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-
-            // Field list header & filter chips
-            Padding(
-              padding: const EdgeInsets.only(left: 2, right: 2, bottom: 8),
-              child: Row(
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(14, 10, 14, 28),
                 children: [
-                  Text(
-                    '字段配置 (${visibleSlots.length}/${st.slots.length})',
-                    style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
+                  // Top Meta & Quick Actions Strip: Structure type + filled + usage + 试生成
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: cs.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: cs.outlineVariant.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        InkWell(
+                          onTap: widget.isReadOnly
+                              ? null
+                              : () => context.push('/templates/${st.id}/edit'),
+                          borderRadius: BorderRadius.circular(6),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: cs.primaryContainer.withValues(alpha: 0.5),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.schema_outlined,
+                                  size: 14,
+                                  color: cs.primary,
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  st.name,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: cs.primary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _filledFieldCount == st.slots.length &&
+                                    st.slots.isNotEmpty
+                                ? Colors.green.withValues(alpha: 0.12)
+                                : cs.surfaceContainerHighest
+                                    .withValues(alpha: 0.6),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            '已填 $_filledFieldCount / ${st.slots.length}',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w500,
+                              color: _filledFieldCount == st.slots.length &&
+                                      st.slots.isNotEmpty
+                                  ? Colors.green.shade700
+                                  : cs.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                        if (_isEditing && !widget.isReadOnly)
+                          InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: () => _openDryRunSheet(initialTab: 1),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: cs.surface,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color:
+                                      cs.outlineVariant.withValues(alpha: 0.6),
+                                ),
+                              ),
+                              child: Text(
+                                '已生成 ${linkedRecords.length} 份 ›',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: cs.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ),
+                        if (!widget.isReadOnly && !isAiRestricted)
+                          InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: () => _openDryRunSheet(initialTab: 0),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 3.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: cs.primary.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.play_arrow_rounded,
+                                    size: 14,
+                                    color: cs.primary,
+                                  ),
+                                  const SizedBox(width: 2),
+                                  Text(
+                                    '试生成',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: cs.primary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
                   ),
-                  const Spacer(),
-                  _buildFilterChip(
-                    label: '全部',
-                    selected: _filterMode == _SlotFilterMode.all,
-                    onTap: () =>
-                        setState(() => _filterMode = _SlotFilterMode.all),
-                  ),
-                  const SizedBox(width: 6),
-                  _buildFilterChip(
-                    label: '未填 (${st.slots.length - _filledFieldCount})',
-                    selected: _filterMode == _SlotFilterMode.unfilled,
-                    onTap: () => setState(() {
-                      _filterMode = _filterMode == _SlotFilterMode.unfilled
-                          ? _SlotFilterMode.all
-                          : _SlotFilterMode.unfilled;
-                    }),
-                  ),
-                  if (_totalDiffCount > 0) ...[
-                    const SizedBox(width: 6),
-                    _buildFilterChip(
-                      label: '变更 ($_totalDiffCount)',
-                      selected: _filterMode == _SlotFilterMode.changes,
-                      highlightColor: cs.primary,
-                      onTap: () => setState(() {
-                        _filterMode = _filterMode == _SlotFilterMode.changes
-                            ? _SlotFilterMode.all
-                            : _SlotFilterMode.changes;
-                      }),
+                  const SizedBox(height: 10),
+
+                  // Prominent animated top AI Assistant entry button
+                  if (!widget.isReadOnly && !isAiRestricted) ...[
+                    AiAssistantHeroCard(
+                      isSending: _aiSession.isSending,
+                      statusText: _liveAiStatusText(),
+                      turnCount: _aiSession.userTurnCount,
+                      onTap: () => _openAiChatSheet(),
                     ),
+                    const SizedBox(height: 10),
                   ],
+
+                  // Multi-round AI Undo & Re-compare bar (grouped at top with AI controls)
+                  if (!widget.isReadOnly && _aiUndoStack.isNotEmpty)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: cs.surfaceContainerLow,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: cs.outlineVariant.withValues(alpha: 0.45),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.history_rounded,
+                            size: 15,
+                            color: cs.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            'AI 修改记录 (${_aiUndoStack.length} 轮)',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: cs.onSurfaceVariant,
+                            ),
+                          ),
+                          const Spacer(),
+                          if (_totalDiffCount == 0)
+                            TextButton(
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 8),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              onPressed: _reopenLastAiDiff,
+                              child: const Text(
+                                '重看末次对比',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 8),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              foregroundColor: Colors.red.shade700,
+                            ),
+                            onPressed: _undoLastAiTurn,
+                            child: const Text(
+                              '撤回上次修改',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                  // Overview Card: clean Template Name + Global Guidance
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: cs.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: cs.outlineVariant.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // Template Name
+                        Row(
+                          children: [
+                            Text(
+                              '模板名称',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                            const Text(
+                              ' *',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.red,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 5),
+                        TextField(
+                          controller: _nameCtrl,
+                          readOnly: widget.isReadOnly,
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                          ),
+                          decoration: InputDecoration(
+                            hintText: '例如：通用模板、冠心病、结肠息肉…',
+                            hintStyle: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.normal,
+                              color:
+                                  cs.onSurfaceVariant.withValues(alpha: 0.5),
+                            ),
+                            filled: true,
+                            fillColor: cs.surface,
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(9),
+                              borderSide: BorderSide(
+                                color: cs.outlineVariant.withValues(alpha: 0.6),
+                              ),
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(9),
+                              borderSide: BorderSide(
+                                color: cs.outlineVariant.withValues(alpha: 0.6),
+                              ),
+                            ),
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+
+                        // Global Guidance
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.tune_rounded,
+                              size: 14,
+                              color: cs.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              '全文撰写要求（可选）',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Builder(
+                          builder: (_) {
+                            final hasGlobalDiff =
+                                globalDiff != null && globalDiff.hasChange;
+                            final field = TextField(
+                              controller: _globalGuidanceCtrl,
+                              readOnly: widget.isReadOnly,
+                              maxLines: 3,
+                              minLines: 1,
+                              style: const TextStyle(fontSize: 13.5),
+                              decoration: InputDecoration(
+                                hintText: '整体口吻、格式规范、注意事项等…',
+                                hintStyle: TextStyle(
+                                  fontSize: 13,
+                                  color: cs.onSurfaceVariant
+                                      .withValues(alpha: 0.5),
+                                ),
+                                filled: true,
+                                fillColor: cs.surface,
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                  borderSide: BorderSide(
+                                    color: cs.outlineVariant.withValues(
+                                      alpha: hasGlobalDiff ? 0.35 : 0.6,
+                                    ),
+                                  ),
+                                ),
+                                enabledBorder: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                  borderSide: BorderSide(
+                                    color: cs.outlineVariant.withValues(
+                                      alpha: hasGlobalDiff ? 0.35 : 0.6,
+                                    ),
+                                  ),
+                                ),
+                                isDense: true,
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 11,
+                                  vertical: 9,
+                                ),
+                              ),
+                            );
+                            if (hasGlobalDiff) {
+                              return LinkedDiffEditorBox(
+                                beforeText: globalDiff.beforeText,
+                                afterText: globalDiff.afterText,
+                                beforeLabel: '原全文要求',
+                                afterLabel: 'AI 新版',
+                                isAfterSelected: _globalGuidanceUseAfter,
+                                onSelectBefore: () => setState(() {
+                                  _globalGuidanceUseAfter = false;
+                                  _globalGuidanceCtrl.text =
+                                      _beforeGlobalGuidance!;
+                                }),
+                                onSelectAfter: () => setState(() {
+                                  _globalGuidanceUseAfter = true;
+                                  _globalGuidanceCtrl.text =
+                                      _aiGlobalGuidanceCandidate!;
+                                }),
+                                onConfirmSelection: () => setState(() {
+                                  _beforeGlobalGuidance = null;
+                                  _aiGlobalGuidanceCandidate = null;
+                                  _globalGuidanceUseAfter = true;
+                                }),
+                                editorChild: field,
+                              );
+                            }
+                            return field;
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+
+                  // Stale fields alert
+                  if (staleKeys.isNotEmpty)
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      margin: const EdgeInsets.only(bottom: 14),
+                      decoration: BoxDecoration(
+                        color: Colors.red.withValues(alpha: 0.08),
+                        border: Border.all(
+                          color: Colors.red.withValues(alpha: 0.3),
+                        ),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.warning_amber_rounded,
+                            color: Colors.red,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              '文书类型已删除了 ${staleKeys.length} 个旧字段：${staleKeys.join(", ")}',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: Colors.red,
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: _pruneStaleSlots,
+                            child: const Text(
+                              '一键清理',
+                              style: TextStyle(
+                                color: Colors.red,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                  // Field list header & filter chips
+                  Padding(
+                    padding: const EdgeInsets.only(left: 2, right: 2, bottom: 8),
+                    child: Row(
+                      children: [
+                        Text(
+                          '字段配置 (${visibleSlots.length}/${st.slots.length})',
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const Spacer(),
+                        _buildFilterChip(
+                          label: '全部',
+                          selected: _filterMode == _SlotFilterMode.all,
+                          onTap: () =>
+                              setState(() => _filterMode = _SlotFilterMode.all),
+                        ),
+                        const SizedBox(width: 6),
+                        _buildFilterChip(
+                          label: '未填 (${st.slots.length - _filledFieldCount})',
+                          selected: _filterMode == _SlotFilterMode.unfilled,
+                          onTap: () => setState(() {
+                            _filterMode =
+                                _filterMode == _SlotFilterMode.unfilled
+                                    ? _SlotFilterMode.all
+                                    : _SlotFilterMode.unfilled;
+                          }),
+                        ),
+                        if (_totalDiffCount > 0) ...[
+                          const SizedBox(width: 6),
+                          _buildFilterChip(
+                            label: '变更 ($_totalDiffCount)',
+                            selected: _filterMode == _SlotFilterMode.changes,
+                            highlightColor: cs.primary,
+                            onTap: () => setState(() {
+                              _filterMode =
+                                  _filterMode == _SlotFilterMode.changes
+                                      ? _SlotFilterMode.all
+                                      : _SlotFilterMode.changes;
+                            }),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+
+                  if (visibleSlots.isEmpty)
+                    Container(
+                      padding: const EdgeInsets.symmetric(vertical: 32),
+                      alignment: Alignment.center,
+                      child: Text(
+                        _filterMode == _SlotFilterMode.unfilled
+                            ? '所有字段均已填写内容'
+                            : '当前筛选条件下没有字段',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    )
+                  else
+                    for (final slot in visibleSlots)
+                      _buildFieldCard(slot, isAiRestricted: isAiRestricted),
                 ],
               ),
             ),
-
-            if (visibleSlots.isEmpty)
-              Container(
-                padding: const EdgeInsets.symmetric(vertical: 32),
-                alignment: Alignment.center,
-                child: Text(
-                  _filterMode == _SlotFilterMode.unfilled
-                      ? '所有字段均已填写内容'
-                      : '当前筛选条件下没有字段',
-                  style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant),
-                ),
-              )
-            else
-              for (final slot in visibleSlots)
-                _buildFieldCard(slot, isAiRestricted: isAiRestricted),
           ],
         ),
       ),
@@ -1701,12 +1753,12 @@ class _ContentTemplateEditorPageState
     if (ctrl == null) return const SizedBox.shrink();
 
     final cs = Theme.of(context).colorScheme;
-    final diffKind = ctrl.overallDiffKind;
     final exDiff = ctrl.examplesDiff;
     final gDiff = ctrl.guidanceDiff;
 
     final hasGuidanceDiff = gDiff != null && gDiff.hasChange;
     final hasExamplesDiff = exDiff != null && exDiff.hasChange;
+    final hasAnyDiff = hasGuidanceDiff || hasExamplesDiff;
 
     final isGuidanceVisible = ctrl.showGuidance ||
         ctrl.guidance.text.trim().isNotEmpty ||
@@ -1714,25 +1766,27 @@ class _ContentTemplateEditorPageState
     final isExamplesVisible =
         ctrl.exampleCtrls.isNotEmpty || hasExamplesDiff;
 
-    final borderColor = switch (diffKind) {
-      DiffChangeKind.added => const Color(0xFF86EFAC),
-      DiffChangeKind.modified => const Color(0xFF86EFAC),
-      DiffChangeKind.cleared => const Color(0xFFFCA5A5),
-      DiffChangeKind.none => cs.outlineVariant.withValues(alpha: 0.45),
-    };
-
     return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerLowest,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: borderColor,
-          width: diffKind == DiffChangeKind.none ? 1 : 1.4,
-        ),
-      ),
+      margin: EdgeInsets.only(bottom: hasAnyDiff ? 14 : 10),
+      decoration: hasAnyDiff
+          ? BoxDecoration(
+              border: Border(
+                bottom: BorderSide(
+                  color: cs.outlineVariant.withValues(alpha: 0.35),
+                ),
+              ),
+            )
+          : BoxDecoration(
+              color: cs.surfaceContainerLowest,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: cs.outlineVariant.withValues(alpha: 0.4),
+              ),
+            ),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(13, 10, 13, 11),
+        padding: hasAnyDiff
+            ? const EdgeInsets.fromLTRB(2, 4, 2, 14)
+            : const EdgeInsets.fromLTRB(13, 10, 13, 11),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -1858,13 +1912,17 @@ class _ContentTemplateEditorPageState
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(8),
                         borderSide: BorderSide(
-                          color: cs.primary.withValues(alpha: 0.25),
+                          color: hasGuidanceDiff
+                              ? cs.outlineVariant.withValues(alpha: 0.35)
+                              : cs.primary.withValues(alpha: 0.25),
                         ),
                       ),
                       enabledBorder: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(8),
                         borderSide: BorderSide(
-                          color: cs.primary.withValues(alpha: 0.22),
+                          color: hasGuidanceDiff
+                              ? cs.outlineVariant.withValues(alpha: 0.35)
+                              : cs.primary.withValues(alpha: 0.22),
                         ),
                       ),
                       isDense: true,
@@ -2011,15 +2069,17 @@ class _ContentTemplateEditorPageState
                                   border: OutlineInputBorder(
                                     borderRadius: BorderRadius.circular(8),
                                     borderSide: BorderSide(
-                                      color: cs.outlineVariant
-                                          .withValues(alpha: 0.5),
+                                      color: cs.outlineVariant.withValues(
+                                        alpha: hasExamplesDiff ? 0.35 : 0.5,
+                                      ),
                                     ),
                                   ),
                                   enabledBorder: OutlineInputBorder(
                                     borderRadius: BorderRadius.circular(8),
                                     borderSide: BorderSide(
-                                      color: cs.outlineVariant
-                                          .withValues(alpha: 0.5),
+                                      color: cs.outlineVariant.withValues(
+                                        alpha: hasExamplesDiff ? 0.35 : 0.5,
+                                      ),
                                     ),
                                   ),
                                   isDense: true,
