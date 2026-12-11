@@ -50,9 +50,9 @@ class _TemplateAiChatSheetState extends ConsumerState<TemplateAiChatSheet> {
   int _lastTurnCount = 0;
 
   static const _starterPrompts = [
-    '根据我提供的参考文书，提炼各字段的撰写要求并摘录脱敏范例',
-    '参照我引用的其他模板，按当前文书字段重新归类适配（尽量保留原表述）',
-    '对照我收藏的文书，查漏补缺并优化当前模板的撰写要求与范例',
+    '从参考文书提炼撰写要求和范例',
+    '将其他模板按当前字段原样迁移',
+    '根据历史文书优化当前模板写法',
   ];
 
   @override

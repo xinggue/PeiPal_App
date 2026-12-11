@@ -51,9 +51,43 @@ class _HistoryRecordPickerSheetState extends State<_HistoryRecordPickerSheet> {
   late final Set<String> _selected = Set<String>.from(widget.initialSelectedIds);
   final Set<String> _expandedIds = {};
   bool _starredOnly = false;
+  String? _selectedTemplateFilter; // null = 全部文书类型
 
   int get _starredCount =>
       widget.records.where((r) => r.recordMeta?.isStarred == true).length;
+
+  /// Distinct document type filters derived from the loaded records:
+  /// key = templateId (or fallback templateName), label = display name.
+  List<({String key, String label, int count})> _buildTemplateTypeFilters() {
+    final counts = <String, int>{};
+    final labels = <String, String>{};
+    for (final r in widget.records) {
+      final key = (r.templateId?.trim().isNotEmpty == true)
+          ? r.templateId!.trim()
+          : (r.recordMeta?.templateName?.trim().isNotEmpty == true
+              ? 'name:${r.recordMeta!.templateName!.trim()}'
+              : 'unknown');
+      final label = (r.recordMeta?.templateName?.trim().isNotEmpty == true)
+          ? r.recordMeta!.templateName!.trim()
+          : '未分类文书';
+      counts[key] = (counts[key] ?? 0) + 1;
+      labels.putIfAbsent(key, () => label);
+    }
+    final list = [
+      for (final e in counts.entries)
+        (key: e.key, label: labels[e.key]!, count: e.value),
+    ];
+    list.sort((a, b) => b.count.compareTo(a.count));
+    return list;
+  }
+
+  String _recordTemplateKey(Message r) {
+    if (r.templateId?.trim().isNotEmpty == true) return r.templateId!.trim();
+    if (r.recordMeta?.templateName?.trim().isNotEmpty == true) {
+      return 'name:${r.recordMeta!.templateName!.trim()}';
+    }
+    return 'unknown';
+  }
 
   List<({String label, String value})> _extractFields(Message m) {
     final rawJson = m.recordJson?.trim();
@@ -105,10 +139,18 @@ class _HistoryRecordPickerSheetState extends State<_HistoryRecordPickerSheet> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final df = DateFormat('MM-dd HH:mm');
-    final starredCount = _starredCount;
+    final typeFilters = _buildTemplateTypeFilters();
+
+    final byType = _selectedTemplateFilter == null
+        ? widget.records
+        : widget.records
+            .where((r) => _recordTemplateKey(r) == _selectedTemplateFilter)
+            .toList();
+    final starredInType =
+        byType.where((r) => r.recordMeta?.isStarred == true).length;
     final visible = _starredOnly
-        ? widget.records.where((r) => r.recordMeta?.isStarred == true).toList()
-        : widget.records;
+        ? byType.where((r) => r.recordMeta?.isStarred == true).toList()
+        : byType;
 
     // Build flat display items with optional section headers when both groups exist.
     final items = <Object>[];
@@ -127,6 +169,15 @@ class _HistoryRecordPickerSheetState extends State<_HistoryRecordPickerSheet> {
     } else {
       items.addAll(visible);
     }
+
+    final currentTypeLabel = _selectedTemplateFilter == null
+        ? '全部文书类型'
+        : typeFilters
+            .firstWhere(
+              (f) => f.key == _selectedTemplateFilter,
+              orElse: () => (key: '', label: '全部文书类型', count: 0),
+            )
+            .label;
 
     return ConstrainedBox(
       constraints: BoxConstraints(
@@ -150,19 +201,6 @@ class _HistoryRecordPickerSheetState extends State<_HistoryRecordPickerSheet> {
                       ),
                     ),
                   ),
-                  if (starredCount > 0) ...[
-                    FilterChip(
-                      visualDensity: VisualDensity.compact,
-                      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      selected: _starredOnly,
-                      label: Text(
-                        '仅收藏 ($starredCount)',
-                        style: const TextStyle(fontSize: 11.5),
-                      ),
-                      onSelected: (v) => setState(() => _starredOnly = v),
-                    ),
-                    const SizedBox(width: 8),
-                  ],
                   FilledButton.tonal(
                     style: FilledButton.styleFrom(
                       visualDensity: VisualDensity.compact,
@@ -173,6 +211,174 @@ class _HistoryRecordPickerSheetState extends State<_HistoryRecordPickerSheet> {
                 ],
               ),
             ),
+            // Compact filter row: Document type dropdown + Starred filter together
+            if (typeFilters.length > 1 || _starredCount > 0)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+                child: Row(
+                  children: [
+                    if (typeFilters.length > 1)
+                      PopupMenuButton<String?>(
+                        tooltip: '按文书类型筛选',
+                        onSelected: (v) => setState(() {
+                          _selectedTemplateFilter = v == '__ALL__' ? null : v;
+                        }),
+                        itemBuilder: (_) => [
+                          PopupMenuItem<String?>(
+                            value: '__ALL__',
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    '全部文书类型 (${widget.records.length})',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: _selectedTemplateFilter == null
+                                          ? FontWeight.w600
+                                          : FontWeight.normal,
+                                    ),
+                                  ),
+                                ),
+                                if (_selectedTemplateFilter == null)
+                                  Icon(Icons.check, size: 16, color: cs.primary),
+                              ],
+                            ),
+                          ),
+                          for (final f in typeFilters)
+                            PopupMenuItem<String?>(
+                              value: f.key,
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      '${f.label} (${f.count})',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight:
+                                            _selectedTemplateFilter == f.key
+                                                ? FontWeight.w600
+                                                : FontWeight.normal,
+                                      ),
+                                    ),
+                                  ),
+                                  if (_selectedTemplateFilter == f.key)
+                                    Icon(Icons.check,
+                                        size: 16, color: cs.primary),
+                                ],
+                              ),
+                            ),
+                        ],
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _selectedTemplateFilter != null
+                                ? cs.primaryContainer.withValues(alpha: 0.55)
+                                : cs.surfaceContainerLow,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: _selectedTemplateFilter != null
+                                  ? cs.primary.withValues(alpha: 0.45)
+                                  : cs.outlineVariant.withValues(alpha: 0.5),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.schema_outlined,
+                                size: 14,
+                                color: _selectedTemplateFilter != null
+                                    ? cs.primary
+                                    : cs.onSurfaceVariant,
+                              ),
+                              const SizedBox(width: 5),
+                              ConstrainedBox(
+                                constraints:
+                                    const BoxConstraints(maxWidth: 140),
+                                child: Text(
+                                  currentTypeLabel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w500,
+                                    color: _selectedTemplateFilter != null
+                                        ? cs.primary
+                                        : cs.onSurface,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 2),
+                              Icon(
+                                Icons.arrow_drop_down_rounded,
+                                size: 18,
+                                color: _selectedTemplateFilter != null
+                                    ? cs.primary
+                                    : cs.onSurfaceVariant,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    if (typeFilters.length > 1 && _starredCount > 0)
+                      const SizedBox(width: 8),
+                    if (_starredCount > 0)
+                      InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () =>
+                            setState(() => _starredOnly = !_starredOnly),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _starredOnly
+                                ? Colors.amber.withValues(alpha: 0.16)
+                                : cs.surfaceContainerLow,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: _starredOnly
+                                  ? Colors.amber.shade700
+                                      .withValues(alpha: 0.55)
+                                  : cs.outlineVariant.withValues(alpha: 0.5),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                _starredOnly
+                                    ? Icons.star_rounded
+                                    : Icons.star_outline_rounded,
+                                size: 15,
+                                color: _starredOnly
+                                    ? Colors.amber.shade800
+                                    : cs.onSurfaceVariant,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                '仅看收藏 ($starredInType)',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
+                                  color: _starredOnly
+                                      ? Colors.amber.shade900
+                                      : cs.onSurface,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             const Divider(height: 1),
             if (visible.isEmpty)
               const Padding(
