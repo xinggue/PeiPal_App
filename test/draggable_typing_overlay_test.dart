@@ -273,4 +273,40 @@ void main() {
     expect(tester.getRect(find.byKey(_panel)), before);
     expect(find.byType(Scrollbar), findsOneWidget);
   });
+
+  testWidgets(
+    'moving expanded panel after opening from docked ball restores full undocked ball on minimize',
+    (tester) async {
+      await _mount(tester);
+      // 初始悬浮球贴在右侧边缘，仅显示蓝牙图标（不显示「已连接」文字）
+      final ballFinder = find.byKey(_ball);
+      expect(find.descendant(of: ballFinder, matching: find.text('已连接')), findsNothing);
+
+      // 点击贴边悬浮球展开面板
+      await tester.tapAt(
+        Offset(410, tester.getRect(ballFinder).center.dy),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(_panel), findsOneWidget);
+
+      // 拖动顶部标题栏将悬浮窗挪到屏幕中部
+      final panelTopCenter = Offset(
+        tester.getRect(find.byKey(_panel)).center.dx,
+        tester.getRect(find.byKey(_panel)).top + 18,
+      );
+      await tester.dragFrom(panelTopCenter, const Offset(-140, 80));
+      await tester.pumpAndSettle();
+
+      // 点击最小化按钮收起为悬浮球
+      await tester.tap(find.byIcon(Icons.remove_rounded));
+      await tester.pumpAndSettle();
+
+      // 不再贴边：应显示完整的蓝牙图标与「已连接」状态文字
+      expect(find.byKey(_ball), findsOneWidget);
+      expect(
+        find.descendant(of: ballFinder, matching: find.text('已连接')),
+        findsOneWidget,
+      );
+    },
+  );
 }

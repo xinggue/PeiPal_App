@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../data/services/task/background_keep_alive_service.dart';
 import '../../../providers/background_task_settings_provider.dart';
+import '../../../providers/providers.dart';
 
 class NotificationSettingsPage extends ConsumerStatefulWidget {
   const NotificationSettingsPage({super.key});
@@ -76,26 +77,95 @@ class _NotificationSettingsPageState
 
   @override
   Widget build(BuildContext context) {
+    final fontScale = ref.watch(appFontScaleProvider);
     final settings = ref.watch(backgroundTaskSettingsProvider);
     final notifier = ref.read(backgroundTaskSettingsProvider.notifier);
+    final colorScheme = Theme.of(context).colorScheme;
     final isMobile = _keepAlive.isSupportedPlatform;
     final isAndroid = _keepAlive.isAndroid;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('通知与后台运行')),
+      appBar: AppBar(title: const Text('显示、个性化与通知')),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: [
-          if (!isMobile)
-            Card(
-              margin: const EdgeInsets.only(top: 8),
-              child: const ListTile(
+          _groupLabel(context, '显示与字号'),
+          _groupCard(context, [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+              child: Row(
+                children: [
+                  const Icon(Icons.format_size_rounded, size: 20),
+                  const SizedBox(width: 8),
+                  const Text(
+                    '字号',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  const Spacer(),
+                  Text(
+                    '${(fontScale * 100).round()}%',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final preset in const [
+                    ('紧凑', 0.90),
+                    ('标准', 1.00),
+                    ('舒适', 1.12),
+                    ('大字', 1.25),
+                    ('特大', 1.40),
+                  ])
+                    ChoiceChip(
+                      label: Text(preset.$1, style: const TextStyle(fontSize: 12)),
+                      selected: (fontScale - preset.$2).abs() < 0.03,
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (_) {
+                        ref
+                            .read(appFontScaleProvider.notifier)
+                            .setScale(preset.$2);
+                      },
+                    ),
+                ],
+              ),
+            ),
+            Slider(
+              value: fontScale.clamp(0.85, 1.45),
+              min: 0.85,
+              max: 1.45,
+              divisions: 12,
+              label: '${(fontScale * 100).round()}%',
+              onChanged: (v) {
+                ref
+                    .read(appFontScaleProvider.notifier)
+                    .setScale(v, persist: false);
+              },
+              onChangeEnd: (v) {
+                ref
+                    .read(appFontScaleProvider.notifier)
+                    .setScale(v, persist: true);
+              },
+            ),
+          ]),
+          if (!isMobile) ...[
+            _groupLabel(context, '通知与后台运行'),
+            _groupCard(context, const [
+              ListTile(
                 leading: Icon(Icons.desktop_mac_outlined),
                 title: Text('当前为桌面端'),
                 subtitle: Text('切换窗口不会中断网络任务，无需额外保活权限'),
               ),
-            )
-          else ...[
+            ]),
+          ] else ...[
             _groupLabel(context, '系统权限'),
             _groupCard(context, [
               ListTile(

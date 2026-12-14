@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 
 import '../../../data/services/task/task_center.dart';
+import '../../widgets/mini_games/pull_to_game_floor.dart';
 import '../chat/generation_run_page.dart';
 
 class TaskCenterPage extends ConsumerStatefulWidget {
@@ -55,19 +56,33 @@ class _TaskCenterPageState extends ConsumerState<TaskCenterPage> {
         ],
       ),
       body: tasks.isEmpty
-          ? Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.assignment_turned_in_outlined,
-                      size: 64, color: Colors.grey.withValues(alpha: 0.5)),
-                  const SizedBox(height: 12),
-                  const Text('暂无长耗时后台任务',
-                      style: TextStyle(color: Colors.grey, fontSize: 15)),
-                  const SizedBox(height: 4),
-                  const Text('文书生成、语音识别、图像识别与文件解析',
-                      style: TextStyle(color: Colors.grey, fontSize: 12)),
-                ],
+          ? PullToGameFloor(
+              child: LayoutBuilder(
+                builder: (context, constraints) => SingleChildScrollView(
+                  physics: PullToGameFloor.physics,
+                  child: ConstrainedBox(
+                    constraints:
+                        BoxConstraints(minHeight: constraints.maxHeight),
+                    child: Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.assignment_turned_in_outlined,
+                              size: 64,
+                              color: Colors.grey.withValues(alpha: 0.5)),
+                          const SizedBox(height: 12),
+                          const Text('暂无长耗时后台任务',
+                              style:
+                                  TextStyle(color: Colors.grey, fontSize: 15)),
+                          const SizedBox(height: 4),
+                          const Text('文书生成、语音识别、图像识别与文件解析',
+                              style:
+                                  TextStyle(color: Colors.grey, fontSize: 12)),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
               ),
             )
           : Column(
@@ -103,17 +118,20 @@ class _TaskCenterPageState extends ConsumerState<TaskCenterPage> {
                   ),
                 ),
 
-                // Tasks List
+                // Tasks List（到顶继续下拉呼出小游戏二楼）
                 Expanded(
-                  child: ListView.separated(
-                    padding: const EdgeInsets.all(12),
-                    itemCount: tasks.length,
-                    separatorBuilder: (context, index) =>
-                        const SizedBox(height: 10),
-                    itemBuilder: (context, index) {
-                      final task = tasks[index];
-                      return _buildTaskCard(context, ref, taskCenter, task);
-                    },
+                  child: PullToGameFloor(
+                    child: ListView.separated(
+                      physics: PullToGameFloor.physics,
+                      padding: const EdgeInsets.all(12),
+                      itemCount: tasks.length,
+                      separatorBuilder: (context, index) =>
+                          const SizedBox(height: 10),
+                      itemBuilder: (context, index) {
+                        final task = tasks[index];
+                        return _buildTaskCard(context, ref, taskCenter, task);
+                      },
+                    ),
                   ),
                 ),
               ],

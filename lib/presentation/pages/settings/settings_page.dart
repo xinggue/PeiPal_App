@@ -2,9 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
-import '../../../data/services/task/background_keep_alive_service.dart';
 import '../../../providers/asr_providers_provider.dart';
-import '../../../providers/background_task_settings_provider.dart';
 import '../../../providers/document_parser_provider.dart';
 import '../../../providers/llm_providers_provider.dart';
 import '../../../providers/ocr_providers_provider.dart';
@@ -23,10 +21,7 @@ class SettingsPage extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final fontScale = ref.watch(appFontScaleProvider);
     final isAiRestricted = ref.watch(isChinaAiRestrictedProvider);
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
     final tutorial = ref.watch(tutorialProvider);
     final guideLlm = !isAiRestricted &&
         tutorial.isActive &&
@@ -47,57 +42,11 @@ class SettingsPage extends ConsumerWidget {
         children: [
           _groupLabel(context, '通用'),
           _groupCard(context, [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-              child: Row(
-                children: [
-                  const Icon(Icons.format_size_rounded, size: 20),
-                  const SizedBox(width: 8),
-                  const Text('字号', style: _title),
-                  const Spacer(),
-                  Text(
-                    '${(fontScale * 100).round()}%',
-                    style: TextStyle(fontSize: 12, color: colorScheme.onSurfaceVariant),
-                  ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
-              child: Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final preset in const [
-                    ('紧凑', 0.90),
-                    ('标准', 1.00),
-                    ('舒适', 1.12),
-                    ('大字', 1.25),
-                    ('特大', 1.40),
-                  ])
-                    ChoiceChip(
-                      label: Text(preset.$1, style: const TextStyle(fontSize: 12)),
-                      selected: (fontScale - preset.$2).abs() < 0.03,
-                      visualDensity: VisualDensity.compact,
-                      onSelected: (_) {
-                        ref.read(appFontScaleProvider.notifier).setScale(preset.$2);
-                      },
-                    ),
-                ],
-              ),
-            ),
-            Slider(
-              value: fontScale.clamp(0.85, 1.45),
-              min: 0.85,
-              max: 1.45,
-              divisions: 12,
-              label: '${(fontScale * 100).round()}%',
-              onChanged: (v) {
-                ref.read(appFontScaleProvider.notifier).setScale(v, persist: false);
-              },
-              onChangeEnd: (v) {
-                ref.read(appFontScaleProvider.notifier).setScale(v, persist: true);
-              },
+            ListTile(
+              leading: const Icon(Icons.display_settings_outlined),
+              title: const Text('显示、个性化与通知', style: _title),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => context.push('/settings/display-notifications'),
             ),
             const Divider(height: 1),
             ListTile(
@@ -125,33 +74,10 @@ class SettingsPage extends ConsumerWidget {
             ),
             const Divider(height: 1),
             ListTile(
-              leading: const Icon(Icons.notifications_none_rounded),
-              title: const Text('通知与后台运行', style: _title),
-              subtitle: Consumer(
-                builder: (ctx, ref, _) {
-                  if (!BackgroundKeepAliveService.instance.isSupportedPlatform) {
-                    return const _InlineCodeRow(
-                      badges: [_InlineCodeSpec('桌面端常驻', muted: true)],
-                    );
-                  }
-                  final bg = ref.watch(backgroundTaskSettingsProvider);
-                  final badges = <_InlineCodeSpec>[
-                    if (bg.keepAliveEnabled)
-                      const _InlineCodeSpec('后台保活', highlighted: true),
-                    if (bg.completionNotificationEnabled)
-                      const _InlineCodeSpec('完成提醒'),
-                    if (bg.autoResumeOnForeground)
-                      const _InlineCodeSpec('断点续跑'),
-                  ];
-                  return _InlineCodeRow(
-                    badges: badges.isNotEmpty
-                        ? badges
-                        : const [_InlineCodeSpec('未开启', muted: true)],
-                  );
-                },
-              ),
+              leading: const Icon(Icons.science_outlined),
+              title: const Text('人性化与实验室', style: _title),
               trailing: const Icon(Icons.chevron_right),
-              onTap: () => context.push('/settings/notifications'),
+              onTap: () => context.push('/settings/humanization-lab'),
             ),
           ]),
           _groupLabel(context, isAiRestricted ? '识别与提示词' : '人工智能'),

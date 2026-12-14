@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/router.dart';
@@ -12,8 +13,11 @@ import '../../../data/services/engine_b/typing_compiler.dart';
 import '../../../domain/models/template.dart';
 import '../../../domain/models/typing_action_block.dart';
 import '../../../domain/models/typing_profile.dart';
+import '../../../providers/mini_game_provider.dart';
 import '../../../providers/providers.dart';
 import '../common/app_toast.dart';
+import '../mini_games/mini_game_dock.dart';
+import '../mini_games/pull_to_game_floor.dart';
 import 'ble_connect_manual_sheet.dart';
 import 'speed_preset_selector.dart';
 import 'typing_preset_library_sheet.dart';
@@ -186,6 +190,10 @@ class _DraggableTypingOverlayState
   // 小窗速度方块横向滚动控制器（用于常显滚动条）
   final ScrollController _speedScrollCtrl = ScrollController();
 
+  // 悬浮窗内部「下拉二楼」手势状态
+  double _overlayPullExtent = 0.0;
+  bool _overlayPullArmed = false;
+
   @override
   void initState() {
     super.initState();
@@ -235,6 +243,64 @@ class _DraggableTypingOverlayState
       },
       fireImmediately: true,
     );
+
+    ref.listenManual(
+      miniGameProvider.select((s) => s.openRequestNonce),
+      (_, nonce) {
+        if (nonce == 0) return;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          if (!ref.read(miniGameProvider).isGameOpen) return;
+          _openGameInMaximizedWindow(MediaQuery.sizeOf(context));
+        });
+      },
+    );
+  }
+
+  void _openGameInMaximizedWindow(Size screenSize) {
+    if (!_isMaximized) {
+      _savedFloatingPosition ??= _panelPosition;
+      _isMaximized = true;
+    }
+    final w = _effectiveWidth(screenSize);
+    final h = _effectiveHeight(screenSize);
+    final centered = Offset(
+      ((screenSize.width - w) / 2).clamp(10.0, double.infinity),
+      ((screenSize.height - h) / 2).clamp(36.0, double.infinity),
+    );
+    final wasExpanded = _isExpanded;
+    setState(() {
+      _panelPosition = centered;
+      _isExpanded = true;
+      _isHandleMenuOpen = false;
+      _isConfirmingClose = false;
+      _overlayPullExtent = 0.0;
+      _overlayPullArmed = false;
+    });
+    if (!wasExpanded || _animController.status == AnimationStatus.reverse) {
+      _animController.forward(from: wasExpanded ? null : 0.0);
+    }
+  }
+
+  void _closeGameMode() {
+    ref.read(miniGameProvider.notifier).closeGame();
+    final enabled = ref.read(floatingOverlayEnabledProvider);
+    final isTyping = ref.read(typingProgressControllerProvider).isTyping;
+    if (!enabled && !isTyping && mounted) {
+      final screenWidth = MediaQuery.sizeOf(context).width;
+      setState(() {
+        _isExpanded = false;
+        _isMaximized = false;
+        _isHandleMenuOpen = false;
+        if (_ballPosition.dx < -4.0) {
+          _dockedSide = -1;
+        } else if (_ballPosition.dx > screenWidth - _ballSize + 4.0) {
+          _dockedSide = 1;
+        } else {
+          _dockedSide = 0;
+        }
+      });
+    }
   }
 
   @override
@@ -250,6 +316,10 @@ class _DraggableTypingOverlayState
 
   double _effectiveHeight(Size screenSize) {
     if (_isMaximized) {
+      final isGameOpen = ref.read(miniGameProvider).isGameOpen;
+      if (isGameOpen) {
+        return (screenSize.height * 0.78).clamp(460.0, 880.0);
+      }
       return (screenSize.height * 0.70).clamp(380.0, 840.0);
     }
     // 急停和计时出现时增加高度，速度选项展开后仍保留输入区。
@@ -258,6 +328,9 @@ class _DraggableTypingOverlayState
   }
 
   void _toggleMaximize(Size screenSize) {
+    if (_isMaximized && ref.read(miniGameProvider).isGameOpen) {
+      ref.read(miniGameProvider.notifier).closeGame();
+    }
     setState(() {
       if (!_isMaximized) {
         _savedFloatingPosition = _panelPosition;
@@ -306,6 +379,7 @@ class _DraggableTypingOverlayState
 
   Future<void> _performCloseOverlay() async {
     if (ref.read(typingProgressControllerProvider).isTyping) return;
+    ref.read(miniGameProvider.notifier).closeGame();
     await _animController.reverse();
     if (mounted) {
       if (ref.read(typingProgressControllerProvider).isTyping) {
@@ -355,16 +429,25 @@ class _DraggableTypingOverlayState
 
   Future<void> _collapsePanel() async {
     if (ref.read(typingProgressControllerProvider).isTyping) return;
+    ref.read(miniGameProvider.notifier).closeGame();
     await _animController.reverse();
     if (mounted) {
       if (ref.read(typingProgressControllerProvider).isTyping) {
         _animController.forward();
         return;
       }
+      final screenWidth = MediaQuery.sizeOf(context).width;
       setState(() {
         _isExpanded = false;
         _isMaximized = false;
         _isHandleMenuOpen = false;
+        if (_ballPosition.dx < -4.0) {
+          _dockedSide = -1;
+        } else if (_ballPosition.dx > screenWidth - _ballSize + 4.0) {
+          _dockedSide = 1;
+        } else {
+          _dockedSide = 0;
+        }
       });
     }
   }
@@ -538,6 +621,7 @@ class _DraggableTypingOverlayState
   Widget build(BuildContext context) {
     final enabled = ref.watch(floatingOverlayEnabledProvider);
     final typingCtrl = ref.watch(typingProgressControllerProvider);
+    final isGameOpen = ref.watch(miniGameProvider.select((s) => s.isGameOpen));
     final screenSize = MediaQuery.sizeOf(context);
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
@@ -559,8 +643,8 @@ class _DraggableTypingOverlayState
       );
     }
 
-    // 当常驻开关关闭时，仅在真正打字中途临时展示（以保障急停兜底）
-    final shouldShow = enabled || typingCtrl.isTyping;
+    // 当常驻开关关闭时，打字中途或小游戏打开时临时展示
+    final shouldShow = enabled || typingCtrl.isTyping || isGameOpen;
 
     const bubbleHeight = 36.0;
     final curW = _effectiveWidth(screenSize);
@@ -828,10 +912,13 @@ class _DraggableTypingOverlayState
     final isConnected = ble.isConnected;
     final activeTiming = ref.watch(activeTimingControllerProvider);
     final presets = ref.watch(timingPresetsProvider);
+    final miniGame = ref.watch(miniGameProvider);
+    final showGameDock = miniGame.enabled && miniGame.isGameOpen;
 
     return LayoutBuilder(
       builder: (context, constraints) {
         final isWide = constraints.maxWidth >= 260;
+        final pullThreshold = isWide ? 52.0 : 40.0;
 
         return Container(
           key: const ValueKey('typing-workbench'),
@@ -882,6 +969,7 @@ class _DraggableTypingOverlayState
                       newX.clamp(6.0, screenSize.width - _ballSize - 6.0),
                       newY.clamp(36.0, screenSize.height - 100.0),
                     );
+                    _dockedSide = 0;
                   });
                 },
                 child: Column(
@@ -1063,87 +1151,263 @@ class _DraggableTypingOverlayState
                 const Divider(height: 1),
               ],
 
-              // 2. 上半部：打字实时仪表盘
-              _buildUpperDashboard(ctrl, colorScheme, isWide),
-
-              const Divider(height: 1),
-
-              // 3. 中部：输入速度方形阵列快切栏
-              _buildSpeedSquaresBar(activeTiming, presets, colorScheme, isWide),
-
-              const Divider(height: 1),
-
-              // 4. 下半部：功能切换 Tab 与具体工作区
-              Padding(
-                padding: EdgeInsets.symmetric(horizontal: isWide ? 10 : 6, vertical: isWide ? 6 : 4),
-                child: Container(
-                  height: isWide ? 30 : 28,
-                  padding: const EdgeInsets.all(2),
-                  decoration: BoxDecoration(
-                    color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Row(
+              // 2-4. 主体区域：下拉揭示「二楼」小游戏（通过位移不挤压内部布局，零溢出）
+              Expanded(
+                child: ClipRect(
+                  child: Stack(
+                    fit: StackFit.expand,
                     children: [
-                      Expanded(
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(5),
-                          onTap: () => setState(() => _currentTab = 0),
-                          child: Container(
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: _currentTab == 0 ? colorScheme.surface : Colors.transparent,
-                              borderRadius: BorderRadius.circular(5),
-                              boxShadow: _currentTab == 0
-                                  ? [BoxShadow(color: Colors.black.withValues(alpha: 0.06), blurRadius: 2)]
-                                  : null,
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(Icons.send_rounded, size: isWide ? 13 : 12, color: _currentTab == 0 ? colorScheme.primary : Colors.grey),
-                                const SizedBox(width: 3),
-                                Text(isWide ? '发送文字' : '文字', style: TextStyle(fontSize: isWide ? 12 : 11.5, fontWeight: _currentTab == 0 ? FontWeight.bold : FontWeight.normal)),
-                              ],
-                            ),
+                      if (miniGame.enabled && _overlayPullExtent > 0)
+                        Positioned(
+                          top: 0,
+                          left: 0,
+                          right: 0,
+                          child: SecondFloorIndicator(
+                            pullExtent: _overlayPullExtent,
+                            threshold: pullThreshold,
+                            armed: _overlayPullArmed,
+                            pullLabel: showGameDock ? '继续下拉收起' : '继续下拉',
+                            armedLabel: showGameDock ? '松手收起' : '松手进入',
+                            compact: true,
                           ),
                         ),
-                      ),
-                      Expanded(
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(5),
-                          onTap: () => setState(() => _currentTab = 1),
-                          child: Container(
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: _currentTab == 1 ? colorScheme.surface : Colors.transparent,
-                              borderRadius: BorderRadius.circular(5),
-                              boxShadow: _currentTab == 1
-                                  ? [BoxShadow(color: Colors.black.withValues(alpha: 0.06), blurRadius: 2)]
-                                  : null,
+                      Transform.translate(
+                        offset: Offset(0, _overlayPullExtent),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            GestureDetector(
+                              behavior: HitTestBehavior.translucent,
+                              onVerticalDragUpdate: !miniGame.enabled
+                                  ? null
+                                  : (details) {
+                                      if (details.delta.dy > 0 ||
+                                          _overlayPullExtent > 0) {
+                                        final next = (_overlayPullExtent +
+                                                details.delta.dy * 0.58)
+                                            .clamp(0.0, 68.0);
+                                        final armed = next >= pullThreshold;
+                                        if (armed && !_overlayPullArmed) {
+                                          HapticFeedback.mediumImpact();
+                                        }
+                                        setState(() {
+                                          _overlayPullExtent = next;
+                                          _overlayPullArmed = armed;
+                                        });
+                                      }
+                                    },
+                              onVerticalDragEnd: !miniGame.enabled
+                                  ? null
+                                  : (_) {
+                                      final trigger = _overlayPullArmed;
+                                      setState(() {
+                                        _overlayPullExtent = 0.0;
+                                        _overlayPullArmed = false;
+                                      });
+                                      if (trigger) {
+                                        if (showGameDock) {
+                                          _closeGameMode();
+                                        } else {
+                                          ref
+                                              .read(miniGameProvider.notifier)
+                                              .openGame();
+                                        }
+                                      }
+                                    },
+                              onVerticalDragCancel: !miniGame.enabled
+                                  ? null
+                                  : () {
+                                      if (_overlayPullExtent != 0 ||
+                                          _overlayPullArmed) {
+                                        setState(() {
+                                          _overlayPullExtent = 0.0;
+                                          _overlayPullArmed = false;
+                                        });
+                                      }
+                                    },
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  // 2. 上半部：打字实时仪表盘
+                                  _buildUpperDashboard(
+                                      ctrl, colorScheme, isWide),
+
+                                  const Divider(height: 1),
+
+                                  // 3. 中部：输入速度方形阵列快切栏
+                                  _buildSpeedSquaresBar(activeTiming, presets,
+                                      colorScheme, isWide),
+
+                                  const Divider(height: 1),
+
+                                  // 4. 下半部：功能切换 Tab 与具体工作区
+                                  Padding(
+                                    padding: EdgeInsets.symmetric(
+                                        horizontal: isWide ? 10 : 6,
+                                        vertical: isWide ? 6 : 4),
+                                    child: Container(
+                                      height: isWide ? 30 : 28,
+                                      padding: const EdgeInsets.all(2),
+                                      decoration: BoxDecoration(
+                                        color: colorScheme
+                                            .surfaceContainerHighest
+                                            .withValues(alpha: 0.45),
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Expanded(
+                                            child: InkWell(
+                                              borderRadius:
+                                                  BorderRadius.circular(5),
+                                              onTap: () => setState(
+                                                  () => _currentTab = 0),
+                                              child: Container(
+                                                alignment: Alignment.center,
+                                                decoration: BoxDecoration(
+                                                  color: _currentTab == 0
+                                                      ? colorScheme.surface
+                                                      : Colors.transparent,
+                                                  borderRadius:
+                                                      BorderRadius.circular(5),
+                                                  boxShadow: _currentTab == 0
+                                                      ? [
+                                                          BoxShadow(
+                                                            color: Colors.black
+                                                                .withValues(
+                                                                    alpha:
+                                                                        0.06),
+                                                            blurRadius: 2,
+                                                          )
+                                                        ]
+                                                      : null,
+                                                ),
+                                                child: Row(
+                                                  mainAxisAlignment:
+                                                      MainAxisAlignment.center,
+                                                  children: [
+                                                    Icon(
+                                                      Icons.send_rounded,
+                                                      size: isWide ? 13 : 12,
+                                                      color: _currentTab == 0
+                                                          ? colorScheme.primary
+                                                          : Colors.grey,
+                                                    ),
+                                                    const SizedBox(width: 3),
+                                                    Text(
+                                                      isWide ? '发送文字' : '文字',
+                                                      style: TextStyle(
+                                                        fontSize:
+                                                            isWide ? 12 : 11.5,
+                                                        fontWeight:
+                                                            _currentTab == 0
+                                                                ? FontWeight
+                                                                    .bold
+                                                                : FontWeight
+                                                                    .normal,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                          Expanded(
+                                            child: InkWell(
+                                              borderRadius:
+                                                  BorderRadius.circular(5),
+                                              onTap: () => setState(
+                                                  () => _currentTab = 1),
+                                              child: Container(
+                                                alignment: Alignment.center,
+                                                decoration: BoxDecoration(
+                                                  color: _currentTab == 1
+                                                      ? colorScheme.surface
+                                                      : Colors.transparent,
+                                                  borderRadius:
+                                                      BorderRadius.circular(5),
+                                                  boxShadow: _currentTab == 1
+                                                      ? [
+                                                          BoxShadow(
+                                                            color: Colors.black
+                                                                .withValues(
+                                                                    alpha:
+                                                                        0.06),
+                                                            blurRadius: 2,
+                                                          )
+                                                        ]
+                                                      : null,
+                                                ),
+                                                child: Row(
+                                                  mainAxisAlignment:
+                                                      MainAxisAlignment.center,
+                                                  children: [
+                                                    Icon(
+                                                      Icons.auto_fix_high,
+                                                      size: isWide ? 13 : 12,
+                                                      color: _currentTab == 1
+                                                          ? colorScheme.primary
+                                                          : Colors.grey,
+                                                    ),
+                                                    const SizedBox(width: 3),
+                                                    Text(
+                                                      isWide ? '快捷动作' : '动作',
+                                                      style: TextStyle(
+                                                        fontSize:
+                                                            isWide ? 12 : 11.5,
+                                                        fontWeight:
+                                                            _currentTab == 1
+                                                                ? FontWeight
+                                                                    .bold
+                                                                : FontWeight
+                                                                    .normal,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(Icons.auto_fix_high, size: isWide ? 13 : 12, color: _currentTab == 1 ? colorScheme.primary : Colors.grey),
-                                const SizedBox(width: 3),
-                                Text(isWide ? '快捷动作' : '动作', style: TextStyle(fontSize: isWide ? 12 : 11.5, fontWeight: _currentTab == 1 ? FontWeight.bold : FontWeight.normal)),
-                              ],
-                            ),
-                          ),
+                            if (showGameDock && isWide) ...[
+                              Padding(
+                                padding:
+                                    const EdgeInsets.fromLTRB(10, 0, 10, 6),
+                                child: _currentTab == 0
+                                    ? _buildCompactQuickTextRow(colorScheme)
+                                    : _buildCompactPresetActionsStrip(
+                                        colorScheme),
+                              ),
+                              Expanded(
+                                child: MiniGameDock(onClose: _closeGameMode),
+                              ),
+                            ] else
+                              Expanded(
+                                child: Padding(
+                                  padding: EdgeInsets.fromLTRB(
+                                    isWide ? 10 : 6,
+                                    0,
+                                    isWide ? 10 : 6,
+                                    isWide ? 10 : 6,
+                                  ),
+                                  child: _currentTab == 0
+                                      ? _buildQuickTextTab(colorScheme, isWide)
+                                      : _buildPresetActionsTab(
+                                          colorScheme, isWide),
+                                ),
+                              ),
+                          ],
                         ),
                       ),
                     ],
                   ),
-                ),
-              ),
-
-              Expanded(
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(isWide ? 10 : 6, 0, isWide ? 10 : 6, isWide ? 10 : 6),
-                  child: _currentTab == 0
-                      ? _buildQuickTextTab(colorScheme, isWide)
-                      : _buildPresetActionsTab(colorScheme, isWide),
                 ),
               ),
             ],
@@ -1417,6 +1681,152 @@ class _DraggableTypingOverlayState
     );
   }
 
+  /// 大窗游戏模式下的紧凑文字输入框（保留所有输入与发送/急停功能，让出下方游戏空间）
+  Widget _buildCompactQuickTextRow(ColorScheme colorScheme) {
+    final typingCtrl = ref.watch(typingProgressControllerProvider);
+    final isTyping = typingCtrl.isTyping;
+
+    return SizedBox(
+      height: 52,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: TextField(
+              controller: _quickTextCtrl,
+              maxLines: 2,
+              minLines: 2,
+              enableInteractiveSelection: true,
+              style: const TextStyle(fontSize: 12.5, height: 1.25),
+              decoration: InputDecoration(
+                hintText: '输入需要贴入的文字...',
+                hintStyle: const TextStyle(fontSize: 12),
+                isDense: true,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          SizedBox(
+            width: 74,
+            child: isTyping
+                ? FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: colorScheme.error,
+                      foregroundColor: colorScheme.onError,
+                      padding: EdgeInsets.zero,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                    onPressed: () async {
+                      await typingCtrl.emergencyStop();
+                      if (mounted) showAppToast(context, '已发送急停指令，打字已中断');
+                    },
+                    child: const Text(
+                      '急停',
+                      style:
+                          TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
+                    ),
+                  )
+                : FilledButton(
+                    style: FilledButton.styleFrom(
+                      padding: EdgeInsets.zero,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                    onPressed: _sendQuickText,
+                    child: const Text(
+                      '发送',
+                      style:
+                          TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 大窗游戏模式下的紧凑快捷动作条
+  Widget _buildCompactPresetActionsStrip(ColorScheme colorScheme) {
+    final presets = ref.watch(typingBlockPresetsProvider);
+
+    return SizedBox(
+      height: 44,
+      child: Row(
+        children: [
+          Expanded(
+            child: presets.isEmpty
+                ? const Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      '暂无快捷动作',
+                      style: TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
+                  )
+                : ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: presets.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 6),
+                    itemBuilder: (ctx, i) {
+                      final item = presets[i];
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(7),
+                        onTap: () => _triggerPresetBlock(item),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 9),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: colorScheme.surfaceContainerHighest
+                                .withValues(alpha: 0.35),
+                            borderRadius: BorderRadius.circular(7),
+                            border: Border.all(
+                              color: colorScheme.outlineVariant
+                                  .withValues(alpha: 0.4),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.play_circle_fill,
+                                size: 14,
+                                color: Colors.deepOrange,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                item.name,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+          const SizedBox(width: 4),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            iconSize: 16,
+            tooltip: '管理快捷动作',
+            onPressed: _openPresetsSheet,
+            icon: const Icon(Icons.tune),
+          ),
+        ],
+      ),
+    );
+  }
+
   /// Tab 2：快捷动作（按键精灵）
   Widget _buildPresetActionsTab(ColorScheme colorScheme, bool isWide) {
     final presets = ref.watch(typingBlockPresetsProvider);
@@ -1425,80 +1835,91 @@ class _DraggableTypingOverlayState
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(
-          child: presets.isEmpty
-              ? const Center(
-                  child: Text(
-                    '暂无快捷动作',
-                    style: TextStyle(fontSize: 12, color: Colors.grey),
-                  ),
-                )
-              : ListView.separated(
-                  padding: EdgeInsets.zero,
-                  itemCount: presets.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 4),
-                  itemBuilder: (ctx, i) {
-                    final item = presets[i];
-                    return InkWell(
-                      borderRadius: BorderRadius.circular(6),
-                      onTap: () => _triggerPresetBlock(item),
-                      child: Container(
-                        padding: EdgeInsets.symmetric(
-                          horizontal: isWide ? 8 : 6,
-                          vertical: isWide ? 6 : 4,
+          child: PullToGameFloor(
+            compact: true,
+            triggerThreshold: isWide ? 54.0 : 42.0,
+            child: presets.isEmpty
+                ? SingleChildScrollView(
+                    physics: PullToGameFloor.physics,
+                    child: const SizedBox(
+                      height: 110,
+                      child: Center(
+                        child: Text(
+                          '暂无快捷动作',
+                          style: TextStyle(fontSize: 12, color: Colors.grey),
                         ),
-                        decoration: BoxDecoration(
-                          color: colorScheme.surfaceContainerHighest
-                              .withValues(alpha: 0.3),
-                          borderRadius: BorderRadius.circular(6),
-                          border: Border.all(
-                            color: colorScheme.outlineVariant
-                                .withValues(alpha: 0.35),
+                      ),
+                    ),
+                  )
+                : ListView.separated(
+                    physics: PullToGameFloor.physics,
+                    padding: EdgeInsets.zero,
+                    itemCount: presets.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 4),
+                    itemBuilder: (ctx, i) {
+                      final item = presets[i];
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: () => _triggerPresetBlock(item),
+                        child: Container(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: isWide ? 8 : 6,
+                            vertical: isWide ? 6 : 4,
                           ),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.play_circle_fill,
-                              size: isWide ? 16 : 14,
-                              color: Colors.deepOrange,
+                          decoration: BoxDecoration(
+                            color: colorScheme.surfaceContainerHighest
+                                .withValues(alpha: 0.3),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: colorScheme.outlineVariant
+                                  .withValues(alpha: 0.35),
                             ),
-                            const SizedBox(width: 5),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    item.name,
-                                    style: TextStyle(
-                                      fontSize: isWide ? 12.5 : 12.5,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  if (isWide && item.stepsPreview.isNotEmpty) ...[
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.play_circle_fill,
+                                size: isWide ? 16 : 14,
+                                color: Colors.deepOrange,
+                              ),
+                              const SizedBox(width: 5),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
                                     Text(
-                                      item.stepsPreview,
-                                      style: const TextStyle(
-                                        fontSize: 10,
-                                        fontFamily: 'monospace',
-                                        color: Colors.grey,
+                                      item.name,
+                                      style: TextStyle(
+                                        fontSize: isWide ? 12.5 : 12.5,
+                                        fontWeight: FontWeight.bold,
                                       ),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                     ),
+                                    if (isWide && item.stepsPreview.isNotEmpty) ...[
+                                      Text(
+                                        item.stepsPreview,
+                                        style: const TextStyle(
+                                          fontSize: 10,
+                                          fontFamily: 'monospace',
+                                          color: Colors.grey,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ],
                                   ],
-                                ],
+                                ),
                               ),
-                            ),
-                            if (isWide)
-                              const Icon(Icons.chevron_right, size: 14, color: Colors.grey),
-                          ],
+                              if (isWide)
+                                const Icon(Icons.chevron_right, size: 14, color: Colors.grey),
+                            ],
+                          ),
                         ),
-                      ),
-                    );
-                  },
-                ),
+                      );
+                    },
+                  ),
+          ),
         ),
         if (isWide) ...[
           const SizedBox(height: 6),

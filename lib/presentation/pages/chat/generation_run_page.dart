@@ -10,6 +10,7 @@ import '../../../data/services/task/task_center.dart';
 import '../../../domain/generation/generation_log.dart';
 import '../../../domain/generation/generation_plan.dart';
 import '../../../providers/providers.dart';
+import '../../widgets/mini_games/pull_to_game_floor.dart';
 import 'generation_log_page.dart';
 
 class GenerationRunPage extends ConsumerStatefulWidget {
@@ -277,39 +278,44 @@ class _GenerationRunPageState extends ConsumerState<GenerationRunPage> {
                 },
               ),
 
-            // Stages Timeline List
+            // Stages Timeline List（到顶继续下拉呼出小游戏二楼）
             Expanded(
-              child: ListView.separated(
-                padding: const EdgeInsets.all(16),
-                itemCount: _stages.length,
-                separatorBuilder: (context, index) => const SizedBox(height: 10),
-                itemBuilder: (context, index) {
-                  final stage = _stages[index];
-                  final stageNumber = index + 1;
+              child: PullToGameFloor(
+                child: ListView.separated(
+                  physics: PullToGameFloor.physics,
+                  padding: const EdgeInsets.all(16),
+                  itemCount: _stages.length,
+                  separatorBuilder: (context, index) =>
+                      const SizedBox(height: 10),
+                  itemBuilder: (context, index) {
+                    final stage = _stages[index];
+                    final stageNumber = index + 1;
 
-                  // 该阶段是否已完成：已经成功跑完的阶段数 >= stageNumber
-                  final completedStages = task?.completedStagesCount ??
-                      (task?.generationResult?.completedStages ?? 0);
-                  final isDone = completedStages >= stageNumber;
+                    // 该阶段是否已完成：已经成功跑完的阶段数 >= stageNumber
+                    final completedStages = task?.completedStagesCount ??
+                        (task?.generationResult?.completedStages ?? 0);
+                    final isDone = completedStages >= stageNumber;
 
-                  // 该阶段是否正在运行：当前任务在运行态，且当前阶段刚好是该 stageNumber，且未完成
-                  final currentRunningStageIndex = task?.currentStageIndex ?? 1;
-                  final isCurrentRunning = isRunning &&
-                      !isDone &&
-                      currentRunningStageIndex == stageNumber;
+                    // 该阶段是否正在运行：当前任务在运行态，且当前阶段刚好是该 stageNumber，且未完成
+                    final currentRunningStageIndex =
+                        task?.currentStageIndex ?? 1;
+                    final isCurrentRunning = isRunning &&
+                        !isDone &&
+                        currentRunningStageIndex == stageNumber;
 
-                  final isStageFailed = isFailed &&
-                      (currentRunningStageIndex == stageNumber);
+                    final isStageFailed = isFailed &&
+                        (currentRunningStageIndex == stageNumber);
 
-                  return _buildStageTile(
-                    index: stageNumber,
-                    title: stage.title,
-                    slots: stage.slots,
-                    isDone: isDone,
-                    isRunning: isCurrentRunning,
-                    isFailed: isStageFailed,
-                  );
-                },
+                    return _buildStageTile(
+                      index: stageNumber,
+                      title: stage.title,
+                      slots: stage.slots,
+                      isDone: isDone,
+                      isRunning: isCurrentRunning,
+                      isFailed: isStageFailed,
+                    );
+                  },
+                ),
               ),
             ),
 
