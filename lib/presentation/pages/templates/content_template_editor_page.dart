@@ -934,8 +934,13 @@ class _ContentTemplateEditorPageState
       if (mounted) {
         _initialSnapshot = _computeSnapshot();
         _lastDirty = false;
-        if (popOnSuccess && context.canPop()) {
-          context.pop();
+        if (popOnSuccess) {
+          final nav = Navigator.of(context);
+          if (nav.canPop()) {
+            nav.pop(ct.id);
+          } else if (context.canPop()) {
+            context.pop(ct.id);
+          }
         }
       }
       return true;

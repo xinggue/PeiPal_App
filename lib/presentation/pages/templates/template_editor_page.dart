@@ -248,8 +248,13 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
         _pipeline = cleanGraph;
         _initialSnapshot = _computeSnapshot();
         _lastDirty = false;
-        if (popOnSuccess && context.canPop()) {
-          context.pop();
+        if (popOnSuccess) {
+          final nav = Navigator.of(context);
+          if (nav.canPop()) {
+            nav.pop(template.id);
+          } else if (context.canPop()) {
+            context.pop(template.id);
+          }
         }
       }
       return true;

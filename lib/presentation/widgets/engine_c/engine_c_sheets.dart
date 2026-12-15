@@ -990,7 +990,7 @@ class _EngineCImportSheetState extends ConsumerState<EngineCImportSheet> {
       }
 
       if (!mounted) return;
-      Navigator.pop(context);
+      Navigator.pop(context, true);
       showAppToast(context, result.summaryText);
     } catch (e) {
       if (mounted) {

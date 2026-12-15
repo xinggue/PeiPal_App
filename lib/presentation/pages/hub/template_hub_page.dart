@@ -8,6 +8,8 @@ import '../../../data/services/engine_c/engine_c_models.dart';
 import '../../../data/services/engine_c/template_bundle_engine.dart';
 import '../../../data/services/hub/hub_payload.dart';
 import '../../../data/services/hub/hub_service.dart';
+import '../../../data/services/hub/hub_structure_matcher.dart';
+import '../../../domain/models/template.dart';
 import '../../../providers/providers.dart';
 import '../../../providers/storefront_compliance_provider.dart';
 import '../../widgets/common/app_sheet.dart';
@@ -117,12 +119,26 @@ class TemplateHubPage extends ConsumerStatefulWidget {
   final String structureId;
   final String initialQuery;
   final bool initialMineOnly;
+
+  /// When opened from the generation wizard Step 2, scopes content-template
+  /// matching and import/migration actions to this local structure template.
+  final Template? targetTemplate;
+
+  /// Hides the side kind rail so the user stays focused on [initialKind].
+  final bool lockKind;
+
+  /// Pops back to the caller immediately once an import or migration succeeds.
+  final bool popOnImport;
+
   const TemplateHubPage({
     super.key,
     this.initialKind = 'structure',
     this.structureId = '',
     this.initialQuery = '',
     this.initialMineOnly = false,
+    this.targetTemplate,
+    this.lockKind = false,
+    this.popOnImport = false,
   });
   @override
   ConsumerState<TemplateHubPage> createState() => _TemplateHubPageState();
@@ -180,8 +196,20 @@ class _TemplateHubPageState extends ConsumerState<TemplateHubPage> {
         structureId: widget.structureId,
       );
       if (!mounted || sequence != _sequence) return;
+      final merged = append ? [..._groups, ...result.groups] : result.groups;
+      final target = widget.targetTemplate;
+      final ordered = (target != null && _kind == 'content')
+          ? [
+              ...merged.where(
+                (g) => HubStructureMatcher.matchesGroupSummary(target, g),
+              ),
+              ...merged.where(
+                (g) => !HubStructureMatcher.matchesGroupSummary(target, g),
+              ),
+            ]
+          : merged;
       setState(() {
-        _groups = append ? [..._groups, ...result.groups] : result.groups;
+        _groups = ordered;
         _loadedQuery = query;
         _hasMore = result.hasMore;
         _loading = false;
@@ -204,11 +232,22 @@ class _TemplateHubPageState extends ConsumerState<TemplateHubPage> {
   }
 
   Future<void> _open(HubCardItem item) async {
-    await Navigator.push(
+    final completed = await Navigator.push<bool>(
       context,
-      MaterialPageRoute(builder: (_) => HubDetailSheet(item: item)),
+      MaterialPageRoute(
+        builder: (_) => HubDetailSheet(
+          item: item,
+          targetTemplate: widget.targetTemplate,
+          popOnImport: widget.popOnImport,
+        ),
+      ),
     );
-    if (mounted) await _load();
+    if (!mounted) return;
+    if (completed == true && widget.popOnImport) {
+      Navigator.pop(context, true);
+      return;
+    }
+    await _load();
   }
 
   Future<void> _settings() async {
@@ -385,11 +424,21 @@ class _TemplateHubPageState extends ConsumerState<TemplateHubPage> {
     );
   }
 
+  String _appBarTitle() {
+    if (widget.targetTemplate != null) {
+      return '内容模板广场 · ${widget.targetTemplate!.name}';
+    }
+    if (widget.lockKind && _kind == 'structure') return '文书类型广场';
+    if (widget.structureId.isNotEmpty) return '文书内容';
+    return '在线模板广场';
+  }
+
   @override
   Widget build(BuildContext context) {
+    final showRail = widget.structureId.isEmpty && !widget.lockKind;
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.structureId.isEmpty ? '在线模板广场' : '文书内容'),
+        title: Text(_appBarTitle()),
         actions: [
           Padding(
             padding: const EdgeInsets.only(right: 2),
@@ -414,7 +463,7 @@ class _TemplateHubPageState extends ConsumerState<TemplateHubPage> {
       body: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (widget.structureId.isEmpty) ...[
+          if (showRail) ...[
             _rail(),
             const VerticalDivider(width: 1),
           ],
@@ -504,12 +553,33 @@ class _TemplateHubPageState extends ConsumerState<TemplateHubPage> {
                                 );
                               }
                               final group = _groups[i];
+                              final matchedTarget =
+                                  widget.targetTemplate != null &&
+                                  _kind == 'content' &&
+                                  HubStructureMatcher.matchesGroupSummary(
+                                    widget.targetTemplate!,
+                                    group,
+                                  );
                               return HubDocumentGroupCard(
                                 key: ValueKey('$_generation:${group.id}'),
                                 group: group,
                                 query: _loadedQuery,
                                 mineOnly: _mineOnly,
-                                onGroupClosed: () => _load(),
+                                targetTemplate: widget.targetTemplate,
+                                popOnImport: widget.popOnImport,
+                                onlyKind: widget.lockKind && _kind == 'content'
+                                    ? 'content'
+                                    : null,
+                                matchedTargetBadge: matchedTarget,
+                                onGroupClosed: (completed) {
+                                  if (completed &&
+                                      widget.popOnImport &&
+                                      mounted) {
+                                    Navigator.pop(context, true);
+                                  } else {
+                                    _load();
+                                  }
+                                },
                                 overview:
                                     _kind == 'structure' &&
                                     widget.structureId.isEmpty,
@@ -626,7 +696,11 @@ class HubDocumentGroupCard extends StatefulWidget {
   final bool showFields;
   final String query;
   final bool mineOnly;
-  final VoidCallback? onGroupClosed;
+  final Template? targetTemplate;
+  final bool popOnImport;
+  final String? onlyKind;
+  final bool matchedTargetBadge;
+  final ValueChanged<bool>? onGroupClosed;
   const HubDocumentGroupCard({
     super.key,
     required this.group,
@@ -637,6 +711,10 @@ class HubDocumentGroupCard extends StatefulWidget {
     this.showFields = false,
     this.query = '',
     this.mineOnly = false,
+    this.targetTemplate,
+    this.popOnImport = false,
+    this.onlyKind,
+    this.matchedTargetBadge = false,
     this.onGroupClosed,
   });
   @override
@@ -650,7 +728,7 @@ class _HubDocumentGroupCardState extends State<HubDocumentGroupCard> {
 
   Future<void> _openContents(String kind) async {
     final group = widget.group;
-    await Navigator.push(
+    final completed = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
         builder: (_) => TemplateHubPage(
@@ -658,10 +736,12 @@ class _HubDocumentGroupCardState extends State<HubDocumentGroupCard> {
           structureId: group.id,
           initialQuery: widget.query,
           initialMineOnly: widget.mineOnly,
+          targetTemplate: widget.targetTemplate,
+          popOnImport: widget.popOnImport,
         ),
       ),
     );
-    if (mounted) widget.onGroupClosed?.call();
+    if (mounted) widget.onGroupClosed?.call(completed == true);
   }
 
   Future<void> _more(String kind) async {
@@ -736,12 +816,40 @@ class _HubDocumentGroupCardState extends State<HubDocumentGroupCard> {
               onTap: () => widget.onOpen(primary),
               child: HubEntryHeading(
                 item: heading,
-                trailing: first.kind == 'structure' && first.isMine
-                    ? HubPublicationMenu(
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (widget.matchedTargetBadge) ...[
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.primaryContainer
+                              .withValues(alpha: 0.75),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          '可直接导入',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w500,
+                            color: theme.colorScheme.primary,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    if (first.kind == 'structure' && first.isMine)
+                      HubPublicationMenu(
                         listing: first,
                         onManage: () => widget.onManage(first),
                       )
-                    : const Icon(Icons.chevron_right, size: 20),
+                    else
+                      const Icon(Icons.chevron_right, size: 20),
+                  ],
+                ),
               ),
             ),
             if ((widget.overview || widget.showFields) &&
@@ -818,6 +926,7 @@ class _HubDocumentGroupCardState extends State<HubDocumentGroupCard> {
             ] else
               for (final kind in hubKinds.where(
                 (k) =>
+                    (widget.onlyKind == null || k.$1 == widget.onlyKind) &&
                     (group.counts[k.$1] ?? 0) > 0 &&
                     !(k.$1 == 'structure' && group.counts[k.$1] == 1),
               )) ...[
@@ -898,7 +1007,17 @@ class _HubDocumentGroupCardState extends State<HubDocumentGroupCard> {
 
 class HubDetailSheet extends ConsumerStatefulWidget {
   final HubCardItem item;
-  const HubDetailSheet({super.key, required this.item});
+  final Template? targetTemplate;
+  final bool popOnImport;
+  final EngineCBundleEnvelope? initialEnvelope;
+
+  const HubDetailSheet({
+    super.key,
+    required this.item,
+    this.targetTemplate,
+    this.popOnImport = false,
+    this.initialEnvelope,
+  });
   @override
   ConsumerState<HubDetailSheet> createState() => _HubDetailSheetState();
 }
@@ -918,10 +1037,26 @@ class _HubDetailSheetState extends ConsumerState<HubDetailSheet> {
         widget.item;
   }
 
+  bool get _isTargetContentMode =>
+      widget.targetTemplate != null && _item.subtype == HubItemSubtype.content;
+
+  bool get _matchesTargetStructure {
+    final target = widget.targetTemplate;
+    final incoming = _envelope?.units.firstOrNull?.structure;
+    if (target == null || incoming == null) return false;
+    return HubStructureMatcher.matchesExact(target, incoming);
+  }
+
   @override
   void initState() {
     super.initState();
-    _fetch();
+    if (widget.initialEnvelope != null) {
+      _listing = widget.item.listing;
+      _envelope = widget.initialEnvelope;
+      _loading = false;
+    } else {
+      _fetch();
+    }
   }
 
   Future<void> _fetch() async {
@@ -1035,12 +1170,18 @@ class _HubDetailSheetState extends ConsumerState<HubDetailSheet> {
     final envelope = _envelope;
     if (envelope == null) return;
     try {
-      final payload = selectHubPayload(
+      var payload = selectHubPayload(
         envelope.toJson(),
         _item.subtype.name,
         _item.subId,
       );
-      await showModalBottomSheet(
+      if (_isTargetContentMode && _matchesTargetStructure) {
+        payload = HubStructureMatcher.retargetPayloadStructure(
+          payload,
+          widget.targetTemplate!,
+        );
+      }
+      final imported = await showModalBottomSheet<bool>(
         context: context,
         isScrollControlled: true,
         useSafeArea: true,
@@ -1055,6 +1196,9 @@ class _HubDetailSheetState extends ConsumerState<HubDetailSheet> {
           ),
         ),
       );
+      if (imported == true && widget.popOnImport && mounted) {
+        Navigator.pop(context, true);
+      }
     } on FormatException catch (e) {
       if (mounted) showAppToast(context, e.message);
     }
@@ -1066,39 +1210,46 @@ class _HubDetailSheetState extends ConsumerState<HubDetailSheet> {
         .where((c) => c.id == _item.subId)
         .firstOrNull;
     if (unit == null || content == null) return;
-    final templates = await ref.read(templateRepositoryProvider).getAll();
-    if (!mounted) return;
-    if (templates.isEmpty) {
-      showAppToast(context, '请先创建本地文书类型');
-      return;
+
+    Template? target = widget.targetTemplate;
+    if (target == null) {
+      final templates = await ref.read(templateRepositoryProvider).getAll();
+      if (!mounted) return;
+      if (templates.isEmpty) {
+        showAppToast(context, '请先创建本地文书类型');
+        return;
+      }
+      target = await showModalBottomSheet<Template>(
+        context: context,
+        useSafeArea: true,
+        builder: (ctx) => ListView(
+          shrinkWrap: true,
+          children: [
+            const Padding(padding: EdgeInsets.all(16), child: Text('迁移到本地文书')),
+            for (final t in templates)
+              ListTile(
+                title: Text(t.name),
+                subtitle: Text('${t.slots.length} 个字段'),
+                onTap: () => Navigator.pop(ctx, t),
+              ),
+          ],
+        ),
+      );
     }
-    final target = await showModalBottomSheet(
-      context: context,
-      useSafeArea: true,
-      builder: (ctx) => ListView(
-        shrinkWrap: true,
-        children: [
-          const Padding(padding: EdgeInsets.all(16), child: Text('迁移到本地文书')),
-          for (final t in templates)
-            ListTile(
-              title: Text(t.name),
-              subtitle: Text('${t.slots.length} 个字段'),
-              onTap: () => Navigator.pop(ctx, t),
-            ),
-        ],
-      ),
-    );
     if (target == null || !mounted) return;
-    await Navigator.push(
+    final savedId = await Navigator.push<Object?>(
       context,
       MaterialPageRoute(
         builder: (_) => ContentTemplateEditorPage(
-          structureTemplateId: target.id,
+          structureTemplateId: target!.id,
           initialMigrateStructure: unit.structure,
           initialMigrateContent: content,
         ),
       ),
     );
+    if (savedId != null && widget.popOnImport && mounted) {
+      Navigator.pop(context, true);
+    }
   }
 
   @override
@@ -1187,28 +1338,64 @@ class _HubDetailSheetState extends ConsumerState<HubDetailSheet> {
       bottomNavigationBar: SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(18, 8, 18, 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (item.subtype == HubItemSubtype.content &&
-                  !ref.watch(isChinaAiRestrictedProvider)) ...[
-                OutlinedButton.icon(
-                  onPressed: _loading || _error != null ? null : _migrate,
-                  icon: const Icon(Icons.drive_file_move_outline, size: 18),
-                  label: const Text('迁移到本地文书'),
-                ),
-                const SizedBox(height: 8),
-              ],
-              FilledButton.icon(
-                onPressed: _loading || _error != null ? null : _import,
-                icon: const Icon(Icons.download, size: 18),
-                label: const Text('导入到本地'),
-              ),
-            ],
-          ),
+          child: _buildBottomActionButtons(context, item),
         ),
       ),
+    );
+  }
+
+  Widget _buildBottomActionButtons(BuildContext context, HubCardItem item) {
+    final isAiRestricted = ref.watch(isChinaAiRestrictedProvider);
+    final disabled = _loading || _error != null;
+
+    if (_isTargetContentMode) {
+      final target = widget.targetTemplate!;
+      if (disabled) {
+        return FilledButton.icon(
+          onPressed: null,
+          icon: const Icon(Icons.download, size: 18),
+          label: Text('导入到「${target.name}」'),
+        );
+      }
+      if (_matchesTargetStructure) {
+        return FilledButton.icon(
+          onPressed: _import,
+          icon: const Icon(Icons.download, size: 18),
+          label: Text('导入到「${target.name}」'),
+        );
+      }
+      if (isAiRestricted) {
+        return FilledButton.icon(
+          onPressed: null,
+          icon: const Icon(Icons.block, size: 18),
+          label: const Text('文书字段不一致，暂不支持直接导入'),
+        );
+      }
+      return FilledButton.icon(
+        onPressed: _migrate,
+        icon: const Icon(Icons.drive_file_move_outline, size: 18),
+        label: Text('迁移到「${target.name}」'),
+      );
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (item.subtype == HubItemSubtype.content && !isAiRestricted) ...[
+          OutlinedButton.icon(
+            onPressed: disabled ? null : _migrate,
+            icon: const Icon(Icons.drive_file_move_outline, size: 18),
+            label: const Text('迁移到本地文书'),
+          ),
+          const SizedBox(height: 8),
+        ],
+        FilledButton.icon(
+          onPressed: disabled ? null : _import,
+          icon: const Icon(Icons.download, size: 18),
+          label: const Text('导入到本地'),
+        ),
+      ],
     );
   }
 }
