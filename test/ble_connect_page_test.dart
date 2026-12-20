@@ -3,9 +3,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:peipal/data/services/ble/ble_auth_protocol.dart';
 import 'package:peipal/data/services/ble/ble_service.dart';
 import 'package:peipal/data/services/ble/timing_params.dart';
 import 'package:peipal/presentation/pages/settings/ble_connect_page.dart';
+import 'package:peipal/presentation/widgets/ble/ble_auth_dialogs.dart';
 import 'package:peipal/presentation/widgets/ble/speed_preset_selector.dart';
 import 'package:peipal/presentation/widgets/ble/typing_test_panel.dart';
 import 'package:peipal/providers/providers.dart';
@@ -54,7 +56,7 @@ class _TestBleService extends BleService {
   }
 
   @override
-  Future<bool> sendCommand(String command) async => true;
+  Future<bool> sendCommand(String command, {bool silentStatus = false}) async => true;
 }
 
 void main() {
@@ -285,4 +287,173 @@ void main() {
       expect(find.text('6 字符'), findsNothing);
     },
   );
+
+  testWidgets(
+    'BleConnectPage shows input encoding picker and known device badge',
+    (tester) async {
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      FlutterSecureStorage.setMockInitialValues({});
+      final settings = MockSettingsRepo();
+      final ble = _TestBleService(
+        scanList: const [
+          BleDeviceInfo(remoteId: 'AA:BB', name: '1号诊室', rssi: -68),
+        ],
+      )..setKnownRemoteIds(const ['AA:BB']);
+
+      final container = ProviderContainer(
+        overrides: [
+          settingsRepositoryProvider.overrideWithValue(settings),
+          secureStorageProvider.overrideWithValue(const FlutterSecureStorage()),
+          bleServiceProvider.overrideWith((_) => ble),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: BleConnectPage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. 扫描出改名后不含"键盘"字样的历史设备，应显示「连接过该设备」标签
+      await tester.tap(find.text('扫描设备'));
+      await tester.pumpAndSettle();
+      expect(find.text('1号诊室'), findsOneWidget);
+      expect(find.text('连接过该设备'), findsOneWidget);
+
+      // 2. 点击「输入编码」弹出 8 种模式（含微软拼音 vuc/vgb）并切换到微软拼音 vuc
+      await tester.ensureVisible(find.text('输入编码'));
+      await tester.tap(find.text('输入编码'));
+      await tester.pumpAndSettle();
+      expect(find.text('微软拼音 V 模式 (vuc Unicode)'), findsOneWidget);
+      expect(find.text('微软拼音 V 模式 (vgb GBK)'), findsOneWidget);
+      expect(find.text('Linux / 信创 Unicode'), findsOneWidget);
+      await tester.tap(find.text('微软拼音 V 模式 (vuc Unicode)'));
+      await tester.pumpAndSettle();
+
+      expect(
+        container.read(activeTimingControllerProvider).inputMode,
+        KeyboardInputMode.winMspyVuc,
+      );
+      expect(find.text('微软拼音 vuc'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'BleAuthManageSheet disables lock and wipes auth without controller dispose or _dependents.isEmpty error',
+    (tester) async {
+      final ble = _AuthMockBleService();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => Center(
+                child: FilledButton(
+                  onPressed: () => showBleAuthManageSheet(ctx, ble),
+                  child: const Text('打开安全锁'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('打开安全锁'));
+      await tester.pumpAndSettle();
+      expect(find.text('启用设备锁'), findsOneWidget);
+
+      // 1. 关闭设备安全锁：弹窗输入密码并确认
+      await tester.tap(find.byType(Switch));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Pass1234');
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+      expect(ble.authStatus?.lockEnabled, isFalse);
+
+      // 2. 重置全部授权：弹窗输入密码并确认，切换到未初始化表单视图
+      await tester.tap(find.text('重置全部授权'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Pass1234');
+      await tester.tap(find.text('确认重置'));
+      await tester.pumpAndSettle();
+      expect(ble.authStatus?.initialized, isFalse);
+      expect(find.text('下一步：电脑键盘确认并开启'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+    },
+  );
+}
+
+class _AuthMockBleService extends _TestBleService {
+  BleAuthStatus _mockStatus = const BleAuthStatus(
+    supported: true,
+    lockEnabled: true,
+    initialized: true,
+    authed: true,
+    chipId: 'A8F21C',
+    salt: '0123456789abcdef',
+    nonce: 'fedcba9876543210',
+    deviceCount: 1,
+    maxDevices: 8,
+  );
+
+  _AuthMockBleService() {
+    connected = true;
+    name = '小培键盘_A8F21C';
+    remoteId = 'AA:BB';
+  }
+
+  @override
+  BleAuthStatus? get authStatus => _mockStatus;
+
+  @override
+  bool get isAuthSupported => true;
+
+  @override
+  bool get isAuthLocked => _mockStatus.isLocked;
+
+  @override
+  Future<BleAuthStatus?> queryAuthStatus({
+    Duration timeout = const Duration(seconds: 3),
+    BleLink? expectedLink,
+  }) async =>
+      _mockStatus;
+
+  @override
+  Future<List<BleAuthorizedDevice>> listAuthorizedDevices() async =>
+      _mockStatus.initialized
+          ? const [BleAuthorizedDevice(clientId: 'self_id', label: '本机')]
+          : const [];
+
+  @override
+  Future<String> getLocalClientId() async => 'self_id';
+
+  @override
+  Future<BleAuthResult> disableLockWithPin(String password) async {
+    _mockStatus = _mockStatus.copyWith(lockEnabled: false);
+    notifyListeners();
+    return BleAuthResult.success();
+  }
+
+  @override
+  Future<BleAuthResult> wipeAuthWithPin(String password) async {
+    _mockStatus = _mockStatus.copyWith(
+      lockEnabled: false,
+      initialized: false,
+      deviceCount: 0,
+    );
+    notifyListeners();
+    return BleAuthResult.success();
+  }
 }

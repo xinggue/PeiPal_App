@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
 import '../logging/app_log_service.dart';
+import 'ble_auth_protocol.dart';
+import 'ble_auth_store.dart';
 import 'timing_params.dart';
 
 class BleDeviceConfig {
@@ -270,12 +272,15 @@ class _FbpTransport implements BleTransport {
 class BleService extends ChangeNotifier {
   final BleTransport _transport;
   final Duration _rssiPollInterval;
+  BleAuthKeyStore _authStore;
 
   BleService([
     BleTransport? transport,
     Duration rssiPollInterval = const Duration(seconds: 8),
+    BleAuthKeyStore? authStore,
   ])  : _transport = transport ?? _FbpTransport(),
-        _rssiPollInterval = rssiPollInterval;
+        _rssiPollInterval = rssiPollInterval,
+        _authStore = authStore ?? MemoryBleAuthStore();
 
   BleDeviceConfig _config = const BleDeviceConfig();
   BleConnectionStatus _status = BleConnectionStatus.disconnected;
@@ -294,13 +299,21 @@ class BleService extends ChangeNotifier {
   Timer? _rssiTimer;
   int _rssiFailCount = 0;
 
-  // 固件状态变化钩子（连接成功、断连、队列打字结束、急停完成）
+  // 固件状态变化钩子（连接成功、断连、队列打字结束、急停完成、鉴权状态变化）
   final StreamController<String> _eventController = StreamController.broadcast();
   Stream<String> get events => _eventController.stream;
 
-  // 上次成功连接的设备（用于“一键连上次”）
+  // 上次成功连接的设备（用于“一键连上次”）与历史曾连接设备（按 MAC/remoteId 扫描置顶）
   String? _lastRemoteId;
   String? _lastName;
+  final List<String> _knownRemoteIds = [];
+
+  // 设备安全锁状态与物理验证进度
+  BleAuthStatus? _authStatus;
+  BleAuthVerifyProgress? _verifyProgress;
+  final StreamController<BleAuthVerifyProgress?> _verifyProgressController =
+      StreamController.broadcast();
+  KeyboardInputMode? _lastFetchedInputMode;
 
   bool _disconnecting = false;
   int _connectEpoch = 0;
@@ -326,7 +339,19 @@ class BleService extends ChangeNotifier {
   int get connectedRssi => _connectedRssi;
   String? get lastRemoteId => _lastRemoteId;
   String? get lastName => _lastName;
+  List<String> get knownRemoteIds => List.unmodifiable(_knownRemoteIds);
+  BleAuthStatus? get authStatus => _authStatus;
+  bool get isAuthSupported => _authStatus?.supported ?? false;
+  bool get isAuthLocked => isConnected && (_authStatus?.isLocked ?? false);
+  BleAuthVerifyProgress? get verifyProgress => _verifyProgress;
+  Stream<BleAuthVerifyProgress?> get verifyProgressStream =>
+      _verifyProgressController.stream;
+  KeyboardInputMode? get lastFetchedInputMode => _lastFetchedInputMode;
   Stream<String> get incoming => _incoming.stream;
+
+  void setAuthStore(BleAuthKeyStore store) {
+    _authStore = store;
+  }
 
   void updateConfig(BleDeviceConfig config) {
     _config = config;
@@ -336,6 +361,49 @@ class BleService extends ChangeNotifier {
   void setLastDevice(String? remoteId, String? name) {
     _lastRemoteId = remoteId;
     _lastName = name;
+    if (remoteId != null && remoteId.trim().isNotEmpty) {
+      _upsertKnownRemoteId(remoteId);
+    }
+    notifyListeners();
+  }
+
+  void setKnownRemoteIds(Iterable<String> ids) {
+    _knownRemoteIds.clear();
+    final seen = <String>{};
+    for (final raw in ids) {
+      final norm = raw.trim();
+      if (norm.isEmpty) continue;
+      final key = norm.toUpperCase();
+      if (seen.add(key)) {
+        _knownRemoteIds.add(norm);
+        if (_knownRemoteIds.length >= 20) break;
+      }
+    }
+    notifyListeners();
+  }
+
+  bool isKnownDevice(String remoteId) {
+    final key = remoteId.trim().toUpperCase();
+    if (key.isEmpty) return false;
+    return _knownRemoteIds.any((e) => e.toUpperCase() == key);
+  }
+
+  void _upsertKnownRemoteId(String remoteId) {
+    final norm = remoteId.trim();
+    if (norm.isEmpty) return;
+    final key = norm.toUpperCase();
+    _knownRemoteIds.removeWhere((e) => e.toUpperCase() == key);
+    _knownRemoteIds.insert(0, norm);
+    if (_knownRemoteIds.length > 20) {
+      _knownRemoteIds.removeRange(20, _knownRemoteIds.length);
+    }
+  }
+
+  void _setVerifyProgress(BleAuthVerifyProgress? progress) {
+    _verifyProgress = progress;
+    if (!_verifyProgressController.isClosed) {
+      _verifyProgressController.add(progress);
+    }
     notifyListeners();
   }
 
@@ -348,15 +416,39 @@ class BleService extends ChangeNotifier {
 
   Future<bool> ensureAdapterOn() => _transport.ensureAdapterOn();
 
-  /// 扫描一段时间的可见设备，按 RSSI 从强到弱去重排序。
+  /// 扫描一段时间的可见设备：优先置顶曾连接设备（按 MAC/remoteId），其次名称含键盘，其余按 RSSI 排序。
   @visibleForTesting
   static List<BleDeviceInfo> sortScannedDevices(
     Iterable<ScanResult> results,
-    String pattern,
-  ) {
+    String pattern, {
+    List<String> knownRemoteIds = const [],
+  }) {
     final list = results.map(BleDeviceInfo.fromScan).toList();
+    return sortDeviceInfos(list, pattern, knownRemoteIds: knownRemoteIds);
+  }
+
+  @visibleForTesting
+  static List<BleDeviceInfo> sortDeviceInfos(
+    List<BleDeviceInfo> devices,
+    String pattern, {
+    List<String> knownRemoteIds = const [],
+  }) {
+    final list = List<BleDeviceInfo>.from(devices);
+    final knownIndex = <String, int>{};
+    for (var i = 0; i < knownRemoteIds.length; i++) {
+      final k = knownRemoteIds[i].trim().toUpperCase();
+      if (k.isNotEmpty) knownIndex.putIfAbsent(k, () => i);
+    }
 
     list.sort((a, b) {
+      final aKnown = knownIndex[a.remoteId.trim().toUpperCase()];
+      final bKnown = knownIndex[b.remoteId.trim().toUpperCase()];
+      if (aKnown != null && bKnown != null) {
+        return aKnown.compareTo(bKnown);
+      }
+      if (aKnown != null) return -1;
+      if (bKnown != null) return 1;
+
       final aKey = a.name.contains('键盘') ||
           a.name.toLowerCase().contains('keyboard') ||
           a.matches(pattern);
@@ -375,10 +467,23 @@ class BleService extends ChangeNotifier {
     void Function(List<BleDeviceInfo> currentList)? onDiscovered,
   }) async {
     if (!await ensureAdapterOn()) return const [];
-    return _transport.scan(
+    final results = await _transport.scan(
       timeout: timeout,
       deviceNamePattern: _config.deviceNamePattern,
-      onDiscovered: onDiscovered,
+      onDiscovered: onDiscovered == null
+          ? null
+          : (list) => onDiscovered(
+                sortDeviceInfos(
+                  list,
+                  _config.deviceNamePattern,
+                  knownRemoteIds: _knownRemoteIds,
+                ),
+              ),
+    );
+    return sortDeviceInfos(
+      results,
+      _config.deviceNamePattern,
+      knownRemoteIds: _knownRemoteIds,
     );
   }
 
@@ -485,6 +590,10 @@ class BleService extends ChangeNotifier {
     _rssiFailCount = 0;
     _lastRemoteId = info.remoteId;
     _lastName = info.name;
+    _upsertKnownRemoteId(info.remoteId);
+    _authStatus = null;
+    _lastFetchedInputMode = null;
+    _setVerifyProgress(null);
 
     _watchDevice(link);
 
@@ -500,6 +609,7 @@ class BleService extends ChangeNotifier {
       _eventController.add('connected');
     }
     AppLogService.instance.info('BLE', '已连接设备 name=${info.name}');
+    unawaited(_probeAndAutoAuth(link));
     return true;
   }
 
@@ -514,8 +624,106 @@ class BleService extends ChangeNotifier {
       if (idx < 0) break;
       final line = _rxBuffer.substring(0, idx).trim();
       _rxBuffer = _rxBuffer.substring(idx + 1);
-      if (line.isNotEmpty && !_incoming.isClosed) {
-        _incoming.add(line);
+      if (line.isNotEmpty) {
+        _handlePassiveAuthLine(line);
+        if (!_incoming.isClosed) {
+          _incoming.add(line);
+        }
+      }
+    }
+  }
+
+  void _handlePassiveAuthLine(String line) {
+    if (line == 'AUTH:REQUIRED') {
+      final cur = _authStatus;
+      if (cur == null || !cur.isLocked) {
+        _authStatus = (cur ??
+                const BleAuthStatus(
+                  supported: true,
+                  lockEnabled: true,
+                  initialized: true,
+                  authed: false,
+                  chipId: '',
+                  salt: '',
+                  nonce: '',
+                  deviceCount: 0,
+                  maxDevices: 8,
+                ))
+            .copyWith(supported: true, lockEnabled: true, authed: false);
+        notifyListeners();
+        if (!_eventController.isClosed) {
+          _eventController.add('auth_required');
+        }
+      }
+      return;
+    }
+    if (line == 'AUTH:OK:WIPE') {
+      final chipId = _authStatus?.chipId ?? '';
+      if (chipId.isNotEmpty) {
+        unawaited(_authStore.removeDeviceKey(chipId));
+      }
+      _authStatus = (_authStatus ??
+              const BleAuthStatus(
+                supported: true,
+                lockEnabled: false,
+                initialized: false,
+                authed: true,
+                chipId: '',
+                salt: '',
+                nonce: '',
+                deviceCount: 0,
+                maxDevices: 8,
+              ))
+          .copyWith(
+        supported: true,
+        lockEnabled: false,
+        initialized: false,
+        authed: true,
+        salt: '',
+        deviceCount: 0,
+      );
+      _setVerifyProgress(null);
+      notifyListeners();
+    }
+  }
+
+  Future<void> _probeAndAutoAuth(BleLink expectedLink) async {
+    if (_link != expectedLink || !isConnected) return;
+    final status = await queryAuthStatus(
+      timeout: const Duration(milliseconds: 1200),
+      expectedLink: expectedLink,
+    );
+    if (_link != expectedLink || !isConnected) return;
+    if (status == null || !status.supported) return;
+
+    if (status.lockEnabled && !status.authed) {
+      final storedKey = await _authStore.getDeviceKey(status.chipId);
+      if (_link != expectedLink || !isConnected) return;
+      if (storedKey != null && storedKey.isNotEmpty && status.nonce.isNotEmpty) {
+        final clientId = await _authStore.getOrCreateClientId();
+        final proof = computeChallengeProof(storedKey, status.nonce);
+        final loginOk = await _sendAndWaitAuthLine(
+          buildAuthLoginCmd(clientId: clientId, proofHex: proof),
+          expectedLink: expectedLink,
+          timeout: const Duration(seconds: 3),
+        );
+        if (_link != expectedLink || !isConnected) return;
+        if (loginOk == 'AUTH:OK:LOGIN') {
+          _authStatus = status.copyWith(authed: true);
+          notifyListeners();
+          if (!_eventController.isClosed) {
+            _eventController.add('auth_unlocked');
+          }
+          AppLogService.instance.info('BLE', '安全锁自动无感解锁成功');
+          unawaited(queryAuthStatus(expectedLink: expectedLink));
+          return;
+        }
+        if (loginOk == 'AUTH:ERR:INVALID_KEY' && status.chipId.isNotEmpty) {
+          await _authStore.removeDeviceKey(status.chipId);
+        }
+      }
+      if (!_eventController.isClosed) {
+        _eventController.add('auth_required');
       }
     }
   }
@@ -661,6 +869,9 @@ class BleService extends ChangeNotifier {
     _connectedName = null;
     _connectedRemoteId = null;
     _connectedRssi = 0;
+    _authStatus = null;
+    _lastFetchedInputMode = null;
+    _setVerifyProgress(null);
 
     _abortInFlightSends(reason);
 
@@ -687,6 +898,9 @@ class BleService extends ChangeNotifier {
     _connectedName = null;
     _connectedRemoteId = null;
     _connectedRssi = 0;
+    _authStatus = null;
+    _lastFetchedInputMode = null;
+    _setVerifyProgress(null);
 
     _abortInFlightSends(reason);
 
@@ -781,6 +995,12 @@ class BleService extends ChangeNotifier {
   /// 普通发送：把内容全部写入 BLE（不等固件打完）。返回写完了没有。
   Future<bool> sendText(String text) async {
     if (!isConnected) return false;
+    if (isAuthLocked) {
+      if (!_eventController.isClosed) {
+        _eventController.add('auth_required');
+      }
+      return false;
+    }
     if (utf8.encode(text).isEmpty) return true;
 
     _setStatus(BleConnectionStatus.sending);
@@ -809,18 +1029,30 @@ class BleService extends ChangeNotifier {
     String text, {
     Duration timeout = const Duration(minutes: 10),
   }) {
+    if (isAuthLocked) {
+      if (!_eventController.isClosed) {
+        _eventController.add('auth_required');
+      }
+      return Future.value(false);
+    }
     return _enqueue(text, awaitDone: true, timeout: timeout);
   }
 
   /// 一段“命令/无回执”文本也走同一队列（保证与长文本不交错写入），
   /// 写完即算成功（固件命令回执另经 incoming 返回，如 CFG? 解析）。
-  Future<bool> sendCommand(String command) {
-    return _enqueue(command, awaitDone: false, timeout: const Duration(minutes: 1));
+  Future<bool> sendCommand(String command, {bool silentStatus = false}) {
+    return _enqueue(
+      command,
+      awaitDone: false,
+      silentStatus: silentStatus,
+      timeout: const Duration(minutes: 1),
+    );
   }
 
   Future<bool> _enqueue(
     String text, {
     required bool awaitDone,
+    bool silentStatus = false,
     Duration timeout = const Duration(minutes: 10),
   }) async {
     if (!isConnected) {
@@ -835,6 +1067,7 @@ class BleService extends ChangeNotifier {
       text: text,
       timeout: timeout,
       awaitDone: awaitDone,
+      silentStatus: silentStatus,
       completer: Completer<bool>(),
     );
     _queue.add(queued);
@@ -865,7 +1098,9 @@ class BleService extends ChangeNotifier {
           hasTypingTask = true;
         }
         _currentSending = m;
-        _setStatus(BleConnectionStatus.sending);
+        if (!m.silentStatus) {
+          _setStatus(BleConnectionStatus.sending);
+        }
         bool ok;
         try {
           if (m.awaitDone) {
@@ -893,7 +1128,9 @@ class BleService extends ChangeNotifier {
 
         // 连续发送时保持 sending；仅清空后回到 connected
         if (_queue.isNotEmpty) {
-          _setStatus(BleConnectionStatus.sending);
+          if (!_queue.first.silentStatus) {
+            _setStatus(BleConnectionStatus.sending);
+          }
         } else {
           _setStatus(BleConnectionStatus.connected);
           if (hasTypingTask) {
@@ -1012,7 +1249,11 @@ class BleService extends ChangeNotifier {
     }
 
     sub = incoming.where((l) => parseCfgEcho(l) != null).listen(
-      (l) => finish(parseCfgEcho(l)),
+      (l) {
+        final mode = parseInputModeFromCfgEcho(l);
+        if (mode != null) _lastFetchedInputMode = mode;
+        finish(parseCfgEcho(l));
+      },
       onDone: () => finish(null),
       onError: (_, _) => finish(null),
     );
@@ -1030,29 +1271,36 @@ class BleService extends ChangeNotifier {
     return res;
   }
 
-  /// 向固件发送重命名指令，写入 NVS Flash 并持久化
+  /// 向固件发送重命名指令，写入 NVS Flash（重新上电后生效）。
   Future<bool> renameDevice(String newName) async {
     final trimmed = newName.trim();
-    if (trimmed.isEmpty || !isConnected) return false;
+    if (validateBleDeviceName(trimmed) != null || !isConnected || isAuthLocked) {
+      return false;
+    }
     final completer = Completer<bool>();
     late final StreamSubscription<String> sub;
     Timer? timer;
     void finish(bool ok) {
+      timer?.cancel();
       if (!completer.isCompleted) completer.complete(ok);
     }
 
     sub = incoming
         .where((l) => l.startsWith('NAME:OK:') || l.startsWith('NAME:ERR:'))
-        .listen((l) {
-      if (l.startsWith('NAME:OK:')) {
-        _connectedName = trimmed;
-        _lastName = trimmed;
-        notifyListeners();
-        finish(true);
-      } else {
-        finish(false);
-      }
-    });
+        .listen(
+      (l) {
+        if (l.startsWith('NAME:OK:')) {
+          _connectedName = trimmed;
+          _lastName = trimmed;
+          notifyListeners();
+          finish(true);
+        } else {
+          finish(false);
+        }
+      },
+      onDone: () => finish(false),
+      onError: (_, _) => finish(false),
+    );
     timer = Timer(const Duration(seconds: 5), () => finish(false));
 
     try {
@@ -1066,6 +1314,482 @@ class BleService extends ChangeNotifier {
     timer.cancel();
     return res;
   }
+
+  /// 向固件发送恢复默认名称指令，返回新默认名称（失败返回 null）。
+  Future<String?> resetDeviceName() async {
+    if (!isConnected || isAuthLocked) return null;
+    final completer = Completer<String?>();
+    late final StreamSubscription<String> sub;
+    Timer? timer;
+    void finish(String? name) {
+      timer?.cancel();
+      if (!completer.isCompleted) completer.complete(name);
+    }
+
+    sub = incoming.where((l) => l.startsWith('NAME:RESET:')).listen(
+      (l) {
+        final name = l.substring('NAME:RESET:'.length).trim();
+        if (name.isNotEmpty) {
+          _connectedName = name;
+          _lastName = name;
+          notifyListeners();
+          finish(name);
+        } else {
+          finish(null);
+        }
+      },
+      onDone: () => finish(null),
+      onError: (_, _) => finish(null),
+    );
+    timer = Timer(const Duration(seconds: 5), () => finish(null));
+
+    try {
+      final ok = await sendCommand('{NAMERESET}');
+      if (!ok) finish(null);
+    } catch (_) {
+      finish(null);
+    }
+    final res = await completer.future;
+    await sub.cancel();
+    timer.cancel();
+    return res;
+  }
+
+  // ==========================================================================
+  // 设备安全锁与 CapsLock 物理主权认证协议方法
+  // ==========================================================================
+
+  Future<BleAuthStatus?> queryAuthStatus({
+    Duration timeout = const Duration(seconds: 3),
+    BleLink? expectedLink,
+  }) async {
+    final link = expectedLink ?? _link;
+    if (!isConnected || link == null || _link != link) return null;
+    final completer = Completer<BleAuthStatus?>();
+    late final StreamSubscription<String> sub;
+    Timer? timer;
+    void finish(BleAuthStatus? s) {
+      timer?.cancel();
+      if (!completer.isCompleted) completer.complete(s);
+    }
+
+    sub = incoming.listen(
+      (l) {
+        final parsed = parseAuthStatusLine(l);
+        if (parsed != null) finish(parsed);
+      },
+      onDone: () => finish(null),
+      onError: (_, _) => finish(null),
+    );
+    timer = Timer(timeout, () => finish(null));
+
+    try {
+      final ok = await sendCommand('{AUTH?}', silentStatus: true);
+      if (!ok) finish(null);
+    } catch (_) {
+      finish(null);
+    }
+    final res = await completer.future;
+    await sub.cancel();
+    timer.cancel();
+
+    if (_link != link) return null;
+    if (res != null) {
+      _authStatus = res;
+      notifyListeners();
+      return res;
+    }
+    // 仅在尚未确认支持时才降级为 unsupported
+    if (_authStatus == null) {
+      _authStatus = const BleAuthStatus.unsupported();
+      notifyListeners();
+    }
+    return _authStatus;
+  }
+
+  Future<String?> _sendAndWaitAuthLine(
+    String command, {
+    BleLink? expectedLink,
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    final link = expectedLink ?? _link;
+    if (!isConnected || link == null || _link != link) return null;
+    final completer = Completer<String?>();
+    late final StreamSubscription<String> sub;
+    Timer? timer;
+    void finish(String? line) {
+      timer?.cancel();
+      if (!completer.isCompleted) completer.complete(line);
+    }
+
+    sub = incoming.listen(
+      (l) {
+        if (l.startsWith('AUTH:OK:') ||
+            l.startsWith('AUTH:ERR:') ||
+            l == 'AUTH:REQUIRED') {
+          finish(l);
+        }
+      },
+      onDone: () => finish(null),
+      onError: (_, _) => finish(null),
+    );
+    timer = Timer(timeout, () => finish(null));
+
+    try {
+      final ok = await sendCommand(command, silentStatus: true);
+      if (!ok) finish(null);
+    } catch (_) {
+      finish(null);
+    }
+    final res = await completer.future;
+    await sub.cancel();
+    timer.cancel();
+    return res;
+  }
+
+  BleAuthResult _parseAuthResponse(String? line, {required String okPrefix}) {
+    if (line == null) {
+      return BleAuthResult.fail(isConnected ? 'TIMEOUT' : 'DISCONNECTED');
+    }
+    if (line == 'AUTH:REQUIRED') {
+      return BleAuthResult.fail('REQUIRED');
+    }
+    if (line.startsWith('AUTH:ERR:')) {
+      final err = parseAuthErrorLine(line);
+      return BleAuthResult.fail(err?.$1 ?? 'UNKNOWN', retryAfterSeconds: err?.$2 ?? 0);
+    }
+    if (line.startsWith(okPrefix)) {
+      final extra = line.length > okPrefix.length
+          ? line.substring(okPrefix.length).trim()
+          : '';
+      return BleAuthResult.success(deviceKey: extra.isEmpty ? null : extra);
+    }
+    return BleAuthResult.fail('UNKNOWN', message: line);
+  }
+
+  /// 首次开启设备锁：下发密码哈希并进入电脑键盘 5 次 CapsLock 物理主权确认流程。
+  Future<BleAuthResult> startSetupLockWithCapsVerify(
+    String password, {
+    String? label,
+  }) async {
+    final pinErr = validateAuthPassword(password);
+    if (pinErr != null) return BleAuthResult.fail('BAD_PIN', message: pinErr);
+    if (!isConnected) return BleAuthResult.fail('DISCONNECTED');
+
+    final status = await queryAuthStatus();
+    if (status == null || !status.supported) {
+      return BleAuthResult.fail('UNSUPPORTED', message: '当前固件不支持设备安全锁');
+    }
+    final clientId = await _authStore.getOrCreateClientId();
+    final salt = generateRandomHex(8);
+    final pinHash = computePinHash(salt, password);
+    final devLabel = sanitizeAuthLabel(label ?? _authStore.defaultDeviceLabel());
+
+    final cmd = buildAuthSetupStartCmd(
+      saltHex: salt,
+      pinHashHex: pinHash,
+      clientId: clientId,
+      label: devLabel,
+    );
+
+    final completer = Completer<BleAuthResult>();
+    late final StreamSubscription<String> sub;
+    late final StreamSubscription<String> evtSub;
+    Timer? timer;
+
+    void finish(BleAuthResult r) {
+      timer?.cancel();
+      _setVerifyProgress(null);
+      if (!completer.isCompleted) completer.complete(r);
+    }
+
+    sub = incoming.listen(
+      (l) {
+        final startTotal = parseAuthVerifyStartLine(l);
+        if (startTotal != null) {
+          _setVerifyProgress(
+            BleAuthVerifyProgress(current: 0, total: startTotal, isReset: false),
+          );
+          return;
+        }
+        final prog = parseAuthVerifyProgressLine(l);
+        if (prog != null) {
+          _setVerifyProgress(
+            BleAuthVerifyProgress(current: prog.$1, total: prog.$2, isReset: false),
+          );
+          return;
+        }
+        if (l.startsWith('AUTH:OK:SETUP:')) {
+          final key = l.substring('AUTH:OK:SETUP:'.length).trim();
+          finish(BleAuthResult.success(deviceKey: key, message: '设备安全锁已开启'));
+          return;
+        }
+        if (l == 'AUTH:OK:CANCEL') {
+          finish(BleAuthResult.fail('CANCELLED'));
+          return;
+        }
+        if (l.startsWith('AUTH:ERR:')) {
+          final err = parseAuthErrorLine(l);
+          finish(BleAuthResult.fail(err?.$1 ?? 'UNKNOWN', retryAfterSeconds: err?.$2 ?? 0));
+        }
+      },
+      onDone: () => finish(BleAuthResult.fail('DISCONNECTED')),
+      onError: (_, _) => finish(BleAuthResult.fail('DISCONNECTED')),
+    );
+    evtSub = events.listen((e) {
+      if (e == 'disconnected') finish(BleAuthResult.fail('DISCONNECTED'));
+    });
+    timer = Timer(const Duration(seconds: 35), () => finish(BleAuthResult.fail('VERIFY_TIMEOUT')));
+
+    final sent = await sendCommand(cmd);
+    if (!sent) finish(BleAuthResult.fail('DISCONNECTED'));
+
+    final result = await completer.future;
+    await sub.cancel();
+    await evtSub.cancel();
+    timer.cancel();
+
+    if (result.ok && result.deviceKey != null && status.chipId.isNotEmpty) {
+      await _authStore.saveDeviceKey(status.chipId, result.deviceKey!);
+      await queryAuthStatus();
+    }
+    return result;
+  }
+
+  /// 忘记密码时发起物理重置：15 秒内连按 8 下电脑键盘 CapsLock 清空全部授权。
+  Future<BleAuthResult> startPhysicalResetWithCapsVerify() async {
+    if (!isConnected) return BleAuthResult.fail('DISCONNECTED');
+    final status = _authStatus ?? await queryAuthStatus();
+    final chipId = status?.chipId ?? '';
+
+    final completer = Completer<BleAuthResult>();
+    late final StreamSubscription<String> sub;
+    late final StreamSubscription<String> evtSub;
+    Timer? timer;
+
+    void finish(BleAuthResult r) {
+      timer?.cancel();
+      _setVerifyProgress(null);
+      if (!completer.isCompleted) completer.complete(r);
+    }
+
+    sub = incoming.listen(
+      (l) {
+        final startTotal = parseAuthVerifyStartLine(l);
+        if (startTotal != null) {
+          _setVerifyProgress(
+            BleAuthVerifyProgress(current: 0, total: startTotal, isReset: true),
+          );
+          return;
+        }
+        final prog = parseAuthVerifyProgressLine(l);
+        if (prog != null) {
+          _setVerifyProgress(
+            BleAuthVerifyProgress(current: prog.$1, total: prog.$2, isReset: true),
+          );
+          return;
+        }
+        if (l == 'AUTH:OK:WIPE') {
+          finish(BleAuthResult.success(message: '已重置安全锁与全部授权设备'));
+          return;
+        }
+        if (l == 'AUTH:OK:CANCEL') {
+          finish(BleAuthResult.fail('CANCELLED'));
+          return;
+        }
+        if (l.startsWith('AUTH:ERR:')) {
+          final err = parseAuthErrorLine(l);
+          finish(BleAuthResult.fail(err?.$1 ?? 'UNKNOWN', retryAfterSeconds: err?.$2 ?? 0));
+        }
+      },
+      onDone: () => finish(BleAuthResult.fail('DISCONNECTED')),
+      onError: (_, _) => finish(BleAuthResult.fail('DISCONNECTED')),
+    );
+    evtSub = events.listen((e) {
+      if (e == 'disconnected') finish(BleAuthResult.fail('DISCONNECTED'));
+    });
+    timer = Timer(const Duration(seconds: 20), () => finish(BleAuthResult.fail('VERIFY_TIMEOUT')));
+
+    final sent = await sendCommand('{AUTH:RESET_START}');
+    if (!sent) finish(BleAuthResult.fail('DISCONNECTED'));
+
+    final result = await completer.future;
+    await sub.cancel();
+    await evtSub.cancel();
+    timer.cancel();
+
+    if (result.ok) {
+      if (chipId.isNotEmpty) await _authStore.removeDeviceKey(chipId);
+      await queryAuthStatus();
+      if (!_eventController.isClosed) _eventController.add('auth_unlocked');
+    }
+    return result;
+  }
+
+  Future<void> cancelPhysicalVerify() async {
+    _setVerifyProgress(null);
+    if (isConnected) {
+      await sendCommand('{AUTH:CANCEL}');
+    }
+  }
+
+  /// 新设备凭管理密码注册并解锁当前连接。
+  Future<BleAuthResult> registerDeviceWithPin(
+    String password, {
+    String? label,
+  }) async {
+    final pinErr = validateAuthPassword(password);
+    if (pinErr != null) return BleAuthResult.fail('BAD_PIN', message: pinErr);
+    final status = await queryAuthStatus();
+    if (status == null || !status.supported) {
+      return BleAuthResult.fail('DISCONNECTED');
+    }
+    final clientId = await _authStore.getOrCreateClientId();
+    final pinHash = computePinHash(status.salt, password);
+    final proof = computeChallengeProof(pinHash, status.nonce);
+    final cmd = buildAuthRegCmd(
+      clientId: clientId,
+      proofHex: proof,
+      label: label ?? _authStore.defaultDeviceLabel(),
+    );
+
+    final line = await _sendAndWaitAuthLine(cmd);
+    final res = _parseAuthResponse(line, okPrefix: 'AUTH:OK:REG:');
+    if (res.ok && res.deviceKey != null && status.chipId.isNotEmpty) {
+      await _authStore.saveDeviceKey(status.chipId, res.deviceKey!);
+      _authStatus = status.copyWith(authed: true);
+      notifyListeners();
+      if (!_eventController.isClosed) _eventController.add('auth_unlocked');
+      await queryAuthStatus();
+    } else if (!res.ok) {
+      await queryAuthStatus();
+    }
+    return res;
+  }
+
+  /// 关闭设备锁开关（保留密码与已注册设备列表）。
+  Future<BleAuthResult> disableLockWithPin(String password) async {
+    final status = await queryAuthStatus();
+    if (status == null || !status.supported) return BleAuthResult.fail('DISCONNECTED');
+    final proof = computeChallengeProof(computePinHash(status.salt, password), status.nonce);
+    final line = await _sendAndWaitAuthLine(buildAuthDisableCmd(proof));
+    final res = _parseAuthResponse(line, okPrefix: 'AUTH:OK:DISABLE');
+    await queryAuthStatus();
+    return res;
+  }
+
+  /// 重新开启设备锁开关（沿用既有密码与已注册设备）。
+  Future<BleAuthResult> enableLockWithPin(String password) async {
+    final status = await queryAuthStatus();
+    if (status == null || !status.supported) return BleAuthResult.fail('DISCONNECTED');
+    final proof = computeChallengeProof(computePinHash(status.salt, password), status.nonce);
+    final line = await _sendAndWaitAuthLine(buildAuthEnableCmd(proof));
+    final res = _parseAuthResponse(line, okPrefix: 'AUTH:OK:ENABLE');
+    await queryAuthStatus();
+    return res;
+  }
+
+  /// 凭管理密码彻底清空全部授权（密码、已注册设备与开关全部归零）。
+  Future<BleAuthResult> wipeAuthWithPin(String password) async {
+    final status = await queryAuthStatus();
+    if (status == null || !status.supported) return BleAuthResult.fail('DISCONNECTED');
+    final proof = computeChallengeProof(computePinHash(status.salt, password), status.nonce);
+    final line = await _sendAndWaitAuthLine(buildAuthWipeCmd(proof));
+    final res = _parseAuthResponse(line, okPrefix: 'AUTH:OK:WIPE');
+    if (res.ok && status.chipId.isNotEmpty) {
+      await _authStore.removeDeviceKey(status.chipId);
+    }
+    await queryAuthStatus();
+    return res;
+  }
+
+  /// 拉取当前固件内已注册设备列表。
+  Future<List<BleAuthorizedDevice>> listAuthorizedDevices() async {
+    if (!isConnected || isAuthLocked) return const [];
+    final list = <BleAuthorizedDevice>[];
+    final completer = Completer<List<BleAuthorizedDevice>>();
+    late final StreamSubscription<String> sub;
+    Timer? timer;
+
+    void finish() {
+      timer?.cancel();
+      if (!completer.isCompleted) completer.complete(List.unmodifiable(list));
+    }
+
+    sub = incoming.listen(
+      (l) {
+        final dev = parseAuthDeviceLine(l);
+        if (dev != null) {
+          list.add(dev);
+        } else if (l == 'AUTH:LIST:END' || l == 'AUTH:REQUIRED') {
+          finish();
+        }
+      },
+      onDone: finish,
+      onError: (_, _) => finish(),
+    );
+    timer = Timer(const Duration(seconds: 4), finish);
+
+    final ok = await sendCommand('{AUTH:LIST}');
+    if (!ok) finish();
+    final res = await completer.future;
+    await sub.cancel();
+    timer.cancel();
+    return res;
+  }
+
+  /// 移除指定已注册设备。
+  Future<BleAuthResult> removeAuthorizedDevice(
+    String targetClientId,
+    String password,
+  ) async {
+    final status = await queryAuthStatus();
+    if (status == null || !status.supported) return BleAuthResult.fail('DISCONNECTED');
+    final proof = computeChallengeProof(computePinHash(status.salt, password), status.nonce);
+    final line = await _sendAndWaitAuthLine(
+      buildAuthDelCmd(clientId: targetClientId, proofHex: proof),
+    );
+    final res = _parseAuthResponse(line, okPrefix: 'AUTH:OK:DEL:');
+    if (res.ok) {
+      final selfId = await _authStore.getOrCreateClientId();
+      if (selfId == targetClientId && status.chipId.isNotEmpty) {
+        await _authStore.removeDeviceKey(status.chipId);
+      }
+    }
+    await queryAuthStatus();
+    return res;
+  }
+
+  /// 修改管理密码（保留已注册设备）。
+  Future<BleAuthResult> changeLockPassword(
+    String oldPassword,
+    String newPassword,
+  ) async {
+    final newErr = validateAuthPassword(newPassword);
+    if (newErr != null) return BleAuthResult.fail('BAD_PIN', message: newErr);
+    final status = await queryAuthStatus();
+    if (status == null || !status.supported) return BleAuthResult.fail('DISCONNECTED');
+    final oldProof = computeChallengeProof(
+      computePinHash(status.salt, oldPassword),
+      status.nonce,
+    );
+    final newSalt = generateRandomHex(8);
+    final newHash = computePinHash(newSalt, newPassword);
+    final line = await _sendAndWaitAuthLine(
+      buildAuthPasswdCmd(
+        oldProofHex: oldProof,
+        newSaltHex: newSalt,
+        newPinHashHex: newHash,
+      ),
+    );
+    final res = _parseAuthResponse(line, okPrefix: 'AUTH:OK:PASSWD');
+    await queryAuthStatus();
+    return res;
+  }
+
+  Future<String> getLocalClientId() => _authStore.getOrCreateClientId();
+
+  String get defaultAuthDeviceLabel => _authStore.defaultDeviceLabel();
 
   static int _utf8SeqLen(int b) {
     if (b < 0x80) return 1;
@@ -1088,6 +1812,7 @@ class BleService extends ChangeNotifier {
     _abortInFlightSends('service disposed');
     _incoming.close();
     _eventController.close();
+    _verifyProgressController.close();
     super.dispose();
   }
 }
@@ -1098,6 +1823,7 @@ class _QueuedSend {
   final String text;
   final Duration timeout;
   final bool awaitDone;
+  final bool silentStatus;
   final Completer<bool> completer;
 
   const _QueuedSend({
@@ -1105,6 +1831,7 @@ class _QueuedSend {
     required this.text,
     required this.timeout,
     required this.awaitDone,
+    this.silentStatus = false,
     required this.completer,
   });
 }

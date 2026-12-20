@@ -1,10 +1,15 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../data/services/ble/ble_auth_protocol.dart';
 import '../../../data/services/ble/ble_service.dart';
 import '../../../data/services/ble/typing_done_prefs.dart';
 import '../../../providers/providers.dart';
+import '../../widgets/ble/ble_auth_dialogs.dart';
 import '../../widgets/ble/speed_preset_selector.dart';
 import '../../widgets/ble/typing_preset_library_sheet.dart';
 import '../../widgets/ble/typing_test_panel.dart';
@@ -28,22 +33,42 @@ class _BleConnectPageState extends ConsumerState<BleConnectPage> {
   List<BleDeviceInfo> _devices = const [];
   bool _scanning = false;
   bool _scanListVisible = false;
+  StreamSubscription<String>? _bleEventSub;
+  bool _unlockDialogOpen = false;
 
   @override
   void initState() {
     super.initState();
     Future.microtask(() {
+      if (!mounted) return;
       final config = ref.read(bleConfigProvider);
       _nameCtrl.text = config.deviceNamePattern;
       _svcCtrl.text = config.serviceUuid;
       _txCtrl.text = config.txCharacteristicUuid;
       _rxCtrl.text = config.rxCharacteristicUuid;
       _mtuCtrl.text = config.mtu.toString();
+
+      final ble = ref.read(bleServiceProvider);
+      _bleEventSub = ble.events.listen((evt) {
+        if (evt == 'auth_required' && mounted && !_unlockDialogOpen) {
+          _promptUnlock(ble);
+        }
+      });
     });
+  }
+
+  Future<void> _promptUnlock(BleService ble) async {
+    _unlockDialogOpen = true;
+    try {
+      await showBleAuthUnlockDialog(context, ble);
+    } finally {
+      _unlockDialogOpen = false;
+    }
   }
 
   @override
   void dispose() {
+    _bleEventSub?.cancel();
     _nameCtrl.dispose();
     _svcCtrl.dispose();
     _txCtrl.dispose();
@@ -156,6 +181,7 @@ class _BleConnectPageState extends ConsumerState<BleConnectPage> {
   @override
   Widget build(BuildContext context) {
     final ble = ref.watch(bleServiceProvider);
+    final activeTiming = ref.watch(activeTimingControllerProvider);
     final isOverlayEnabled = ref.watch(floatingOverlayEnabledProvider);
     final scheme = Theme.of(context).colorScheme;
     final showDeviceList =
@@ -167,7 +193,12 @@ class _BleConnectPageState extends ConsumerState<BleConnectPage> {
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
         children: [
           // 1. 连接与扫描
-          _StatusCard(ble: ble, onConnectLast: _connectLast, scanning: _scanning),
+          _StatusCard(
+            ble: ble,
+            onConnectLast: _connectLast,
+            scanning: _scanning,
+            onUnlock: () => _promptUnlock(ble),
+          ),
           const SizedBox(height: 10),
           SizedBox(
             width: double.infinity,
@@ -194,6 +225,7 @@ class _BleConnectPageState extends ConsumerState<BleConnectPage> {
                   : () => setState(() => _scanListVisible = false),
               connectedRemoteId: ble.connectedRemoteId,
               namePattern: ble.config.deviceNamePattern,
+              isKnownDevice: ble.isKnownDevice,
             ),
           ],
 
@@ -204,7 +236,7 @@ class _BleConnectPageState extends ConsumerState<BleConnectPage> {
 
           const SizedBox(height: 12),
 
-          // 3. 键盘参数与输入速度（内嵌大悬浮窗同款方格阵列 + 微调入口）
+          // 3. 键盘参数与输入速度（内嵌大悬浮窗同款方格阵列 + 输入编码 + 微调入口）
           _sectionCard(
             context,
             Column(
@@ -252,13 +284,56 @@ class _BleConnectPageState extends ConsumerState<BleConnectPage> {
                   padding: EdgeInsets.fromLTRB(14, 12, 14, 10),
                   child: SpeedPresetSquareGrid(),
                 ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: Icon(Icons.translate_outlined, color: scheme.primary),
+                  title: const Text(
+                    '输入编码',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  subtitle: activeTiming.inputMode.requirementHint.isEmpty
+                      ? null
+                      : Text(
+                          activeTiming.inputMode.requirementHint,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        activeTiming.inputMode.shortLabel,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(width: 2),
+                      const Icon(Icons.chevron_right),
+                    ],
+                  ),
+                  onTap: () => showInputModePickerSheet(
+                    context,
+                    current: activeTiming.inputMode,
+                    onSelected: (mode) async {
+                      await ref
+                          .read(activeTimingControllerProvider.notifier)
+                          .setInputMode(mode);
+                      if (context.mounted) {
+                        _showSnack('已切换输入编码：${mode.shortLabel}');
+                      }
+                    },
+                  ),
+                ),
               ],
             ),
           ),
 
           const SizedBox(height: 12),
 
-          // 4. 悬浮窗、快捷动作库与提醒
+          // 4. 悬浮窗、快捷动作库、安全锁与提醒
           _sectionCard(
             context,
             Column(
@@ -299,6 +374,42 @@ class _BleConnectPageState extends ConsumerState<BleConnectPage> {
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => context.push('/settings/char-replacement'),
                 ),
+                if (ble.isConnected && ble.isAuthSupported) ...[
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: Icon(
+                      ble.isAuthLocked
+                          ? Icons.lock_outline
+                          : Icons.verified_user_outlined,
+                      color: ble.isAuthLocked ? Colors.orange : scheme.primary,
+                    ),
+                    title: const Text(
+                      '设备安全锁',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          ble.isAuthLocked
+                              ? '已锁定'
+                              : ((ble.authStatus?.lockEnabled ?? false)
+                                  ? '已开启'
+                                  : '已关闭'),
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: ble.isAuthLocked
+                                ? Colors.orange
+                                : scheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        const Icon(Icons.chevron_right),
+                      ],
+                    ),
+                    onTap: () => showBleAuthManageSheet(context, ble),
+                  ),
+                ],
                 const Divider(height: 1),
                 const _TypingDoneFeedbackRow(),
               ],
@@ -332,6 +443,7 @@ class _DevicePanel extends StatelessWidget {
   final VoidCallback? onClose;
   final String? connectedRemoteId;
   final String namePattern;
+  final bool Function(String remoteId) isKnownDevice;
 
   const _DevicePanel({
     required this.scanning,
@@ -340,6 +452,7 @@ class _DevicePanel extends StatelessWidget {
     required this.onClose,
     required this.connectedRemoteId,
     required this.namePattern,
+    required this.isKnownDevice,
   });
 
   @override
@@ -436,6 +549,7 @@ class _DevicePanel extends StatelessWidget {
   ) {
     final scheme = Theme.of(context).colorScheme;
     final isCurrent = currentId == d.remoteId;
+    final known = isKnownDevice(d.remoteId);
     final matched = d.matches(pattern);
 
     return ListTile(
@@ -451,11 +565,24 @@ class _DevicePanel extends StatelessWidget {
               d.name.isEmpty ? '(未命名设备)' : d.name,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontWeight: matched ? FontWeight.w600 : FontWeight.normal,
+                fontWeight: (known || matched) ? FontWeight.w600 : FontWeight.normal,
               ),
             ),
           ),
-          if (matched && !isCurrent) ...[
+          if (known && !isCurrent) ...[
+            const SizedBox(width: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+              decoration: BoxDecoration(
+                color: Colors.teal.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: const Text(
+                '连接过该设备',
+                style: TextStyle(fontSize: 11, color: Colors.teal),
+              ),
+            ),
+          ] else if (matched && !isCurrent) ...[
             const SizedBox(width: 6),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
@@ -487,23 +614,28 @@ class _StatusCard extends ConsumerWidget {
   final BleService ble;
   final VoidCallback onConnectLast;
   final bool scanning;
+  final VoidCallback onUnlock;
 
   const _StatusCard({
     required this.ble,
     required this.onConnectLast,
     required this.scanning,
+    required this.onUnlock,
   });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final status = ble.status;
-    final (label, color) = switch (status) {
-      BleConnectionStatus.disconnected => ('未连接', Colors.grey),
-      BleConnectionStatus.scanning => ('扫描中', Colors.orange),
-      BleConnectionStatus.connecting => ('连接中', Colors.orange),
-      BleConnectionStatus.connected => ('已连接', Colors.green),
-      BleConnectionStatus.sending => ('正在发送', Colors.blue),
-    };
+    final locked = ble.isAuthLocked;
+    final (label, color) = locked
+        ? ('已锁定', Colors.orange)
+        : switch (status) {
+            BleConnectionStatus.disconnected => ('未连接', Colors.grey),
+            BleConnectionStatus.scanning => ('扫描中', Colors.orange),
+            BleConnectionStatus.connecting => ('连接中', Colors.orange),
+            BleConnectionStatus.connected => ('已连接', Colors.green),
+            BleConnectionStatus.sending => ('正在发送', Colors.blue),
+          };
     final scheme = Theme.of(context).colorScheme;
 
     return Card(
@@ -518,7 +650,7 @@ class _StatusCard extends ConsumerWidget {
         padding: const EdgeInsets.all(14),
         child: Row(
           children: [
-            Icon(Icons.bluetooth, color: color, size: 30),
+            Icon(locked ? Icons.lock_outline : Icons.bluetooth, color: color, size: 30),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
@@ -562,7 +694,7 @@ class _StatusCard extends ConsumerWidget {
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                      if (ble.isConnected) ...[
+                      if (ble.isConnected && !locked) ...[
                         const SizedBox(width: 6),
                         GestureDetector(
                           onTap: () => _showRenameDialog(context, ref, ble),
@@ -578,6 +710,13 @@ class _StatusCard extends ConsumerWidget {
                 ],
               ),
             ),
+            if (locked) ...[
+              FilledButton.tonal(
+                onPressed: onUnlock,
+                child: const Text('解锁'),
+              ),
+              const SizedBox(width: 6),
+            ],
             if (ble.isConnected)
               OutlinedButton(
                 onPressed: () => ref.read(bleServiceProvider).disconnect(),
@@ -626,11 +765,17 @@ class _RenameKeyboardDialog extends StatefulWidget {
 
 class _RenameKeyboardDialogState extends State<_RenameKeyboardDialog> {
   late final TextEditingController _ctrl;
+  String? _errorText;
 
   @override
   void initState() {
     super.initState();
     _ctrl = TextEditingController(text: widget.initialName);
+    _ctrl.addListener(() {
+      if (mounted) {
+        setState(() => _errorText = validateBleDeviceName(_ctrl.text));
+      }
+    });
   }
 
   @override
@@ -641,6 +786,10 @@ class _RenameKeyboardDialogState extends State<_RenameKeyboardDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final trimmed = _ctrl.text.trim();
+    final byteLen = utf8.encode(trimmed).length;
+    final validationErr = _errorText ?? validateBleDeviceName(_ctrl.text);
+
     return AlertDialog(
       title: const Text('修改蓝牙键盘名称'),
       content: Column(
@@ -648,17 +797,18 @@ class _RenameKeyboardDialogState extends State<_RenameKeyboardDialog> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            '名称将直接写入硬件 Flash (NVS 存储)，断电不丢失。改名后下次广播和连接时生效。',
+            '名称写入设备存储，重新上电后生效。',
             style: TextStyle(fontSize: 12, color: Colors.grey),
           ),
           const SizedBox(height: 12),
           TextField(
             controller: _ctrl,
-            maxLength: 24,
-            decoration: const InputDecoration(
+            decoration: InputDecoration(
               labelText: '新设备名称',
               hintText: '如：1号诊室键盘',
-              border: OutlineInputBorder(),
+              helperText: '$byteLen / $kBleDeviceNameMaxBytes 字节（约 9 个汉字）',
+              errorText: trimmed.isEmpty ? null : validationErr,
+              border: const OutlineInputBorder(),
               isDense: true,
             ),
           ),
@@ -668,14 +818,19 @@ class _RenameKeyboardDialogState extends State<_RenameKeyboardDialog> {
         TextButton(
           onPressed: () async {
             Navigator.of(context).pop();
-            showAppToast(widget.parentContext, '正在恢复出厂默认名称…');
-            final ok = await widget.ble.sendCommand('{NAMERESET}');
+            showAppToast(widget.parentContext, '正在恢复默认名称…');
+            final resetName = await widget.ble.resetDeviceName();
             if (widget.parentContext.mounted) {
-              if (ok) {
-                showAppToast(
-                  widget.parentContext,
-                  '已恢复出厂默认名 (含MAC后缀)，重启或重新连接后生效',
-                );
+              if (resetName != null) {
+                await widget.ref
+                    .read(bleConfigProvider.notifier)
+                    .saveLastDevice(widget.ble.connectedRemoteId, resetName);
+                if (widget.parentContext.mounted) {
+                  showAppToast(
+                    widget.parentContext,
+                    '已恢复默认名：$resetName（重新上电后生效）',
+                  );
+                }
               } else {
                 showAppToast(widget.parentContext, '重置指令发送失败');
               }
@@ -688,28 +843,30 @@ class _RenameKeyboardDialogState extends State<_RenameKeyboardDialog> {
           child: const Text('取消'),
         ),
         FilledButton(
-          onPressed: () async {
-            final newName = _ctrl.text.trim();
-            if (newName.isEmpty) return;
-            Navigator.of(context).pop();
-            showAppToast(widget.parentContext, '正在向固件发送改名指令: $newName…');
-            final ok = await widget.ble.renameDevice(newName);
-            if (widget.parentContext.mounted) {
-              if (ok) {
-                await widget.ref
-                    .read(bleConfigProvider.notifier)
-                    .saveLastDevice(widget.ble.connectedRemoteId, newName);
-                if (widget.parentContext.mounted) {
-                  showAppToast(
-                    widget.parentContext,
-                    '名称已修改为: $newName (已写入固件 Flash)',
-                  );
-                }
-              } else {
-                showAppToast(widget.parentContext, '改名失败或固件无应答');
-              }
-            }
-          },
+          onPressed: validationErr != null
+              ? null
+              : () async {
+                  final newName = _ctrl.text.trim();
+                  if (validateBleDeviceName(newName) != null) return;
+                  Navigator.of(context).pop();
+                  showAppToast(widget.parentContext, '正在保存名称：$newName…');
+                  final ok = await widget.ble.renameDevice(newName);
+                  if (widget.parentContext.mounted) {
+                    if (ok) {
+                      await widget.ref
+                          .read(bleConfigProvider.notifier)
+                          .saveLastDevice(widget.ble.connectedRemoteId, newName);
+                      if (widget.parentContext.mounted) {
+                        showAppToast(
+                          widget.parentContext,
+                          '名称已保存：$newName（重新上电后生效）',
+                        );
+                      }
+                    } else {
+                      showAppToast(widget.parentContext, '改名失败或固件无应答');
+                    }
+                  }
+                },
           child: const Text('保存到设备'),
         ),
       ],

@@ -23,6 +23,7 @@ import '../data/services/api/api_config.dart';
 import '../data/services/api/extractor_config.dart';
 import '../data/services/api/llm_prompt_config.dart';
 import '../data/services/ble/active_timing_controller.dart';
+import '../data/services/ble/ble_auth_store.dart';
 import '../data/services/ble/ble_service.dart';
 import '../data/services/ble/timing_params.dart';
 import '../data/services/ble/typing_done_prefs.dart';
@@ -227,7 +228,11 @@ final icdServiceProvider = Provider<IcdService>((ref) {
 // ---- Services ----
 
 final bleServiceProvider = ChangeNotifierProvider<BleService>((ref) {
-  return BleService();
+  return BleService(
+    null,
+    const Duration(seconds: 8),
+    SecureBleAuthStore(ref.read(secureStorageProvider)),
+  );
 });
 
 final apiServiceProvider = Provider<ApiService>((ref) {
@@ -325,6 +330,7 @@ class BleConfigNotifier extends StateNotifier<BleDeviceConfig> {
       _storage.read(key: 'ble_mtu'),
       _storage.read(key: 'ble_last_id'),
       _storage.read(key: 'ble_last_name'),
+      _storage.read(key: 'ble_known_ids'),
     ]);
     final name = values[0];
     final svc = values[1];
@@ -333,6 +339,7 @@ class BleConfigNotifier extends StateNotifier<BleDeviceConfig> {
     final mtu = values[4];
     final lastId = values[5];
     final lastName = values[6];
+    final knownIdsRaw = values[7];
 
     final config = BleDeviceConfig(
       deviceNamePattern: name ?? '键盘',
@@ -345,6 +352,24 @@ class BleConfigNotifier extends StateNotifier<BleDeviceConfig> {
     );
     state = config;
     _bleService.updateConfig(config);
+
+    // 历史曾连接过的设备（按 MAC/remoteId 扫描置顶）
+    final knownIds = <String>[];
+    if (knownIdsRaw != null && knownIdsRaw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(knownIdsRaw);
+        if (decoded is List) {
+          knownIds.addAll(decoded.map((e) => e.toString()));
+        }
+      } catch (_) {}
+    }
+    if (lastId != null && lastId.isNotEmpty) {
+      knownIds.removeWhere((e) => e.toUpperCase() == lastId.toUpperCase());
+      knownIds.insert(0, lastId);
+    }
+    if (knownIds.isNotEmpty) {
+      _bleService.setKnownRemoteIds(knownIds);
+    }
 
     // 上次成功连接的设备（供“连接上次设备”）
     if (lastId != null) {
@@ -372,6 +397,12 @@ class BleConfigNotifier extends StateNotifier<BleDeviceConfig> {
       await _storage.write(key: 'ble_last_name', value: name ?? '');
     }
     _bleService.setLastDevice(remoteId, name);
+    if (remoteId != null && remoteId.trim().isNotEmpty) {
+      await _storage.write(
+        key: 'ble_known_ids',
+        value: jsonEncode(_bleService.knownRemoteIds),
+      );
+    }
   }
 }
 

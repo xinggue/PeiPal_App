@@ -61,8 +61,12 @@ class TypingProgressController extends ChangeNotifier {
     if (estimatedDurationMs > 0) {
       _estimatedDurationMs = estimatedDurationMs;
     } else {
-      final timing = _ref.read(activeTimingControllerProvider).values;
-      _estimatedDurationMs = TypingDurationEstimator.estimate(text, timing);
+      final activeTiming = _ref.read(activeTimingControllerProvider);
+      _estimatedDurationMs = TypingDurationEstimator.estimate(
+        text,
+        activeTiming.values,
+        inputMode: activeTiming.inputMode,
+      );
     }
     _isTyping = true;
 
@@ -140,7 +144,7 @@ class _DraggableTypingOverlayState
     with SingleTickerProviderStateMixin {
   static const double _ballSize = 56.0;
   static const double _panelWidth = 216.0;
-  static const double _panelHeight = 265.0;
+  static const double _panelHeight = 292.0;
 
   // 悬浮球当前坐标与贴边藏入状态：-1=藏在左边缘, 0=常规悬浮, 1=藏在右边缘
   Offset _ballPosition = const Offset(12, 140);
@@ -177,8 +181,9 @@ class _DraggableTypingOverlayState
   // 下半部功能区 Tab：0 = 快速贴入, 1 = 快捷动作
   int _currentTab = 0;
 
-  // 输入速度方块折叠状态（默认折叠，只显示速度和展开图标）
+  // 输入速度与输入编码各自独立折叠（默认均折叠）
   bool _isSpeedSquaresExpanded = false;
+  bool _isInputModeExpanded = false;
 
   // 悬浮窗内部是否正在显示确认关闭对话框（避免全局 Dialog 无法覆盖悬浮窗）
   bool _isConfirmingClose = false;
@@ -187,8 +192,9 @@ class _DraggableTypingOverlayState
   // 快速贴入输入框
   final _quickTextCtrl = TextEditingController();
 
-  // 小窗速度方块横向滚动控制器（用于常显滚动条）
+  // 小窗速度方块与编码选项横向滚动控制器（用于常显滚动条）
   final ScrollController _speedScrollCtrl = ScrollController();
+  final ScrollController _inputModeScrollCtrl = ScrollController();
 
   // 悬浮窗内部「下拉二楼」手势状态
   double _overlayPullExtent = 0.0;
@@ -308,6 +314,7 @@ class _DraggableTypingOverlayState
     _animController.dispose();
     _quickTextCtrl.dispose();
     _speedScrollCtrl.dispose();
+    _inputModeScrollCtrl.dispose();
     super.dispose();
   }
 
@@ -322,9 +329,11 @@ class _DraggableTypingOverlayState
       }
       return (screenSize.height * 0.70).clamp(380.0, 840.0);
     }
-    // 急停和计时出现时增加高度，速度选项展开后仍保留输入区。
+    // 急停和计时出现或输入编码展开时按需增高，保证输入区不溢出。
     final isTyping = ref.read(typingProgressControllerProvider).isTyping;
-    return _panelHeight + (isTyping ? 80.0 : 0.0);
+    return _panelHeight +
+        (isTyping ? 80.0 : 0.0) +
+        (_isInputModeExpanded ? 42.0 : 0.0);
   }
 
   void _toggleMaximize(Size screenSize) {
@@ -1241,6 +1250,12 @@ class _DraggableTypingOverlayState
 
                                   const Divider(height: 1),
 
+                                  // 3.5 中部：输入编码独立折叠快切栏
+                                  _buildInputModeBar(
+                                      activeTiming, colorScheme, isWide),
+
+                                  const Divider(height: 1),
+
                                   // 4. 下半部：功能切换 Tab 与具体工作区
                                   Padding(
                                     padding: EdgeInsets.symmetric(
@@ -1556,6 +1571,158 @@ class _DraggableTypingOverlayState
               ),
             ),
         ],
+      ),
+    );
+  }
+
+  /// 中部：输入编码独立折叠条（与输入速度互不联动，各自展开/收起）
+  Widget _buildInputModeBar(
+    ActiveTimingState activeTiming,
+    ColorScheme colorScheme,
+    bool isWide,
+  ) {
+    final currentMode = activeTiming.inputMode;
+    return Container(
+      color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.15),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            key: const ValueKey('overlay-input-mode-toggle'),
+            onTap: () {
+              setState(() {
+                _isInputModeExpanded = !_isInputModeExpanded;
+              });
+            },
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: isWide ? 10 : 8,
+                vertical: isWide ? 7 : 5,
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.translate_rounded, size: 14, color: Colors.blueGrey),
+                  const SizedBox(width: 4),
+                  Text(
+                    '输入编码：',
+                    style: TextStyle(
+                      fontSize: isWide ? 13 : 12,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.blueGrey,
+                    ),
+                  ),
+                  Expanded(
+                    child: Text(
+                      currentMode.shortLabel,
+                      style: TextStyle(
+                        fontSize: isWide ? 13 : 12,
+                        fontWeight: FontWeight.bold,
+                        color: colorScheme.primary,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  Icon(
+                    _isInputModeExpanded
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    size: 16,
+                    color: Colors.blueGrey,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_isInputModeExpanded)
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                isWide ? 12 : 6,
+                0,
+                isWide ? 12 : 6,
+                isWide ? 10 : 6,
+              ),
+              child: isWide
+                  ? Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: KeyboardInputMode.values
+                          .map((mode) => _buildInputModeChip(
+                                mode: mode,
+                                isSelected: mode == currentMode,
+                                colorScheme: colorScheme,
+                                compact: false,
+                              ))
+                          .toList(),
+                    )
+                  : SizedBox(
+                      height: 30,
+                      child: Scrollbar(
+                        controller: _inputModeScrollCtrl,
+                        thumbVisibility: true,
+                        thickness: 3,
+                        radius: const Radius.circular(2),
+                        child: ListView.separated(
+                          controller: _inputModeScrollCtrl,
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.only(bottom: 4),
+                          itemCount: KeyboardInputMode.values.length,
+                          separatorBuilder: (_, _) => const SizedBox(width: 4),
+                          itemBuilder: (context, index) {
+                            final mode = KeyboardInputMode.values[index];
+                            return _buildInputModeChip(
+                              mode: mode,
+                              isSelected: mode == currentMode,
+                              colorScheme: colorScheme,
+                              compact: true,
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildInputModeChip({
+    required KeyboardInputMode mode,
+    required bool isSelected,
+    required ColorScheme colorScheme,
+    required bool compact,
+  }) {
+    final radius = compact ? 6.0 : 8.0;
+    return InkWell(
+      borderRadius: BorderRadius.circular(radius),
+      onTap: () async {
+        await ref.read(activeTimingControllerProvider.notifier).setInputMode(mode);
+        if (!mounted) return;
+        showAppToast(context, '已切换编码：${mode.shortLabel}');
+      },
+      child: Container(
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 7 : 10,
+          vertical: compact ? 3 : 5,
+        ),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: isSelected ? colorScheme.primary : colorScheme.surface,
+          borderRadius: BorderRadius.circular(radius),
+          border: Border.all(
+            color: isSelected ? colorScheme.primary : colorScheme.outlineVariant,
+            width: isSelected ? 1.5 : 1.0,
+          ),
+        ),
+        child: Text(
+          mode.shortLabel,
+          maxLines: 1,
+          style: TextStyle(
+            fontSize: compact ? 10.5 : 12,
+            fontWeight: FontWeight.w600,
+            color: isSelected ? colorScheme.onPrimary : colorScheme.onSurface,
+          ),
+        ),
       ),
     );
   }

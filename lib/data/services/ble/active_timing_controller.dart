@@ -12,12 +12,14 @@ class ActiveTimingState {
   final TimingPreset? matchedPreset;
   final double estimatedCharsPerSec;
   final bool isSyncing;
+  final KeyboardInputMode inputMode;
 
   const ActiveTimingState({
     required this.values,
     this.matchedPreset,
     required this.estimatedCharsPerSec,
     this.isSyncing = false,
+    this.inputMode = KeyboardInputMode.winGbk,
   });
 
   ActiveTimingState copyWith({
@@ -25,6 +27,7 @@ class ActiveTimingState {
     TimingPreset? matchedPreset,
     double? estimatedCharsPerSec,
     bool? isSyncing,
+    KeyboardInputMode? inputMode,
     bool clearMatchedPreset = false,
   }) {
     return ActiveTimingState(
@@ -32,21 +35,16 @@ class ActiveTimingState {
       matchedPreset: clearMatchedPreset ? null : (matchedPreset ?? this.matchedPreset),
       estimatedCharsPerSec: estimatedCharsPerSec ?? this.estimatedCharsPerSec,
       isSyncing: isSyncing ?? this.isSyncing,
+      inputMode: inputMode ?? this.inputMode,
     );
   }
 
-  /// 计算单个字符耗时与每秒字符速率
-  static double calcCharsPerSec(Map<String, double> vals) {
-    final hold = vals['alt_hold_ms'] ?? 1.0;
-    final dPress = vals['alt_digit_press'] ?? 3.5;
-    final dRel = vals['alt_digit_release'] ?? 0.5;
-    final altRel = vals['alt_release_ms'] ?? 3.0;
-    final gap = vals['cjk_gap_ms'] ?? 2.0;
-    // 固件 send_alt_code 中 alt_release 实际等待两次（末位数字后 + 函数返回前）
-    final total = hold + (5 * dPress) + (4 * dRel) + (2 * altRel) + gap;
-    if (total <= 0) return 0;
-    return 1000.0 / total;
-  }
+  /// 计算单个字符耗时与每秒字符速率（按当前输入编码模式）
+  static double calcCharsPerSec(
+    Map<String, double> vals, {
+    KeyboardInputMode inputMode = KeyboardInputMode.winGbk,
+  }) =>
+      calcEstimatedCharsPerSec(vals, inputMode: inputMode);
 
   /// 格式化标签，如 “常规均衡 · 37字/秒” 或 “实时参数 · 42字/秒”
   String get displaySummary {
@@ -97,6 +95,7 @@ class ActiveTimingController extends StateNotifier<ActiveTimingState> {
 
   Future<void> _loadFromLocal() async {
     final raw = await _settingsRepo.get('timing_app_defaults');
+    final modeRaw = await _settingsRepo.get('keyboard_input_mode');
     Map<String, double> vals = defaultTimingValues();
     if (raw != null) {
       final decoded = decodeTimingJson(raw);
@@ -104,15 +103,17 @@ class ActiveTimingController extends StateNotifier<ActiveTimingState> {
         vals = clampTimingValues(decoded);
       }
     }
+    final mode = KeyboardInputMode.fromCode(int.tryParse(modeRaw ?? ''));
     await _ref.read(timingPresetsProvider.notifier).ensureLoaded();
     if (_disposed) return;
+    state = state.copyWith(inputMode: mode);
     _updateInternalState(vals);
   }
 
   void _listenBleEvents() {
     _bleEventsSub?.cancel();
     _bleEventsSub = _bleService.events.listen((event) {
-      if (event == 'connected') {
+      if (event == 'connected' || event == 'auth_unlocked') {
         _scheduleDeviceRefresh(
           delay: const Duration(milliseconds: 150),
           createPresetIfUnmatched: true,
@@ -191,8 +192,16 @@ class ActiveTimingController extends StateNotifier<ActiveTimingState> {
         matched = created;
       }
 
-      _setInternalState(clamped, matchedPreset: matched);
+      final fetchedMode = _bleService.lastFetchedInputMode;
+      _setInternalState(
+        clamped,
+        matchedPreset: matched,
+        inputMode: fetchedMode ?? state.inputMode,
+      );
       await _settingsRepo.set('timing_app_defaults', encodeTimingJson(clamped));
+      if (fetchedMode != null) {
+        await _settingsRepo.set('keyboard_input_mode', fetchedMode.code.toString());
+      }
       return true;
     } finally {
       if (!silent && !_disposed) {
@@ -242,6 +251,30 @@ class ActiveTimingController extends StateNotifier<ActiveTimingState> {
     return true;
   }
 
+  /// 独立切换硬件输入编码模式（与速度预设解耦，切速度不会覆盖此设置）。
+  Future<bool> setInputMode(KeyboardInputMode mode) async {
+    _mutationEpoch++;
+    state = state.copyWith(
+      inputMode: mode,
+      estimatedCharsPerSec: ActiveTimingState.calcCharsPerSec(
+        state.values,
+        inputMode: mode,
+      ),
+    );
+    await _settingsRepo.set('keyboard_input_mode', mode.code.toString());
+
+    if (_bleService.isConnected && !_bleService.isAuthLocked) {
+      state = state.copyWith(isSyncing: true);
+      try {
+        await _bleService.sendCommand(buildInputModeCfg(mode));
+        await _bleService.sendCommand('{CFGSAVE}');
+      } finally {
+        if (!_disposed) state = state.copyWith(isSyncing: false);
+      }
+    }
+    return true;
+  }
+
   void _updateInternalState(
     Map<String, double> values, {
     TimingPreset? explicitPreset,
@@ -258,13 +291,19 @@ class ActiveTimingController extends StateNotifier<ActiveTimingState> {
   void _setInternalState(
     Map<String, double> values, {
     required TimingPreset? matchedPreset,
+    KeyboardInputMode? inputMode,
   }) {
-    final charsPerSec = ActiveTimingState.calcCharsPerSec(values);
+    final effectiveMode = inputMode ?? state.inputMode;
+    final charsPerSec = ActiveTimingState.calcCharsPerSec(
+      values,
+      inputMode: effectiveMode,
+    );
     state = ActiveTimingState(
       values: values,
       matchedPreset: matchedPreset,
       estimatedCharsPerSec: charsPerSec,
       isSyncing: state.isSyncing,
+      inputMode: effectiveMode,
     );
   }
 

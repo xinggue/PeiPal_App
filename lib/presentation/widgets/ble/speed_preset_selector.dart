@@ -43,12 +43,13 @@ class _SpeedPresetSquareGridState extends ConsumerState<SpeedPresetSquareGrid> {
 
   Widget _buildSquareTile({
     required TimingPreset preset,
+    required KeyboardInputMode inputMode,
     required bool isSelected,
     required ColorScheme colorScheme,
     required bool compact,
     double? tileWidth,
   }) {
-    final speedVal = preset.estimatedCharsPerSec.toStringAsFixed(0);
+    final speedVal = preset.estimatedCharsPerSecFor(inputMode).toStringAsFixed(0);
     final radius = compact ? 6.0 : 8.0;
     final numSize = compact
         ? 11.5
@@ -107,8 +108,15 @@ class _SpeedPresetSquareGridState extends ConsumerState<SpeedPresetSquareGrid> {
     final presets = ref.watch(timingPresetsProvider);
     final colorScheme = Theme.of(context).colorScheme;
 
+    final inputMode = activeTiming.inputMode;
     final sorted = List<TimingPreset>.from(presets)
-      ..sort((a, b) => a.estimatedCharsPerSec.compareTo(b.estimatedCharsPerSec));
+      ..sort((a, b) {
+        final cmp = a
+            .estimatedCharsPerSecFor(inputMode)
+            .compareTo(b.estimatedCharsPerSecFor(inputMode));
+        if (cmp != 0) return cmp;
+        return a.estimatedCharsPerSec.compareTo(b.estimatedCharsPerSec);
+      });
     if (sorted.isEmpty) return const SizedBox.shrink();
 
     final selectedName = activeTiming.matchedPreset?.name ?? '实时参数';
@@ -137,6 +145,7 @@ class _SpeedPresetSquareGridState extends ConsumerState<SpeedPresetSquareGrid> {
                     width: 46,
                     child: _buildSquareTile(
                       preset: p,
+                      inputMode: inputMode,
                       isSelected: isSelected,
                       colorScheme: colorScheme,
                       compact: true,
@@ -191,6 +200,7 @@ class _SpeedPresetSquareGridState extends ConsumerState<SpeedPresetSquareGrid> {
                       aspectRatio: 1.0,
                       child: _buildSquareTile(
                         preset: p,
+                        inputMode: inputMode,
                         isSelected: isSelected,
                         colorScheme: colorScheme,
                         compact: false,

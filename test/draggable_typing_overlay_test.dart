@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:peipal/data/services/ble/ble_service.dart';
+import 'package:peipal/data/services/ble/timing_params.dart';
 import 'package:peipal/presentation/widgets/ble/draggable_typing_overlay.dart';
 import 'package:peipal/providers/providers.dart';
 
@@ -142,7 +143,7 @@ void main() {
       ctrl.startTyping(title: '文书', text: '待输入文字');
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
-      expect(tester.getSize(find.byKey(_panel)), const Size(216, 345));
+      expect(tester.getSize(find.byKey(_panel)), const Size(216, 372));
       expect(find.textContaining('剩余'), findsNothing);
       expect(find.text('已用0s'), findsOneWidget);
       expect(find.text('紧急停止'), findsNWidgets(2));
@@ -307,6 +308,61 @@ void main() {
         find.descendant(of: ballFinder, matching: find.text('已连接')),
         findsOneWidget,
       );
+    },
+  );
+
+  testWidgets(
+    'input mode section toggles independently from speed and switches mode without overflow',
+    (tester) async {
+      final container = await _mount(tester);
+      await tester.tapAt(
+        Offset(410, tester.getRect(find.byKey(_ball)).center.dy),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      // 默认两者均折叠
+      expect(find.text('当前输入速度：'), findsOneWidget);
+      expect(find.text('输入编码：'), findsOneWidget);
+      expect(find.text('微软拼音 vuc'), findsNothing);
+
+      // 单独展开输入编码：不影响输入速度折叠状态
+      await tester.tap(find.byKey(const ValueKey('overlay-input-mode-toggle')));
+      await tester.pumpAndSettle();
+      expect(find.text('微软拼音 vuc'), findsOneWidget);
+      expect(find.textContaining('已选：'), findsNothing);
+
+      // 同时再展开输入速度 + 开始打字：两者共存且零溢出
+      await tester.tap(find.text('当前输入速度：'));
+      await tester.pumpAndSettle();
+      expect(find.text('微软拼音 vuc'), findsOneWidget);
+      expect(find.textContaining('已选：'), findsOneWidget);
+
+      final ctrl = container.read(typingProgressControllerProvider);
+      ctrl.startTyping(title: '文书', text: '测试');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(tester.takeException(), isNull);
+      expect(tester.getSize(find.byType(TextField)).height, greaterThan(40));
+      ctrl.finishTyping();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      // 点击切换至微软拼音 vuc，并验证状态与实时估算速度同步变化
+      await tester.tap(find.text('微软拼音 vuc'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      expect(
+        container.read(activeTimingControllerProvider).inputMode,
+        KeyboardInputMode.winMspyVuc,
+      );
+
+      // 切到大窗模式验证 Wrap 排布零溢出
+      await tester.tap(find.byIcon(Icons.crop_square_rounded));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('Linux / 信创'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     },
   );
 }

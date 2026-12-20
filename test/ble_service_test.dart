@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:peipal/data/services/ble/ble_auth_protocol.dart';
+import 'package:peipal/data/services/ble/ble_auth_store.dart';
 import 'package:peipal/data/services/ble/ble_service.dart';
 import 'package:peipal/data/services/ble/timing_params.dart';
 import 'package:peipal/providers/providers.dart';
@@ -446,5 +448,237 @@ void main() {
     expect(updatedState.values['cjk_gap_ms'], 30.0);
     expect(updatedState.matchedPreset, isNull);
     expect(container.read(timingPresetsProvider).length, kBuiltInTimingPresets.length);
+  });
+
+  test('sortDeviceInfos 优先置顶历史连接设备（即便改名不含键盘且信号较弱）', () {
+    final sorted = BleService.sortDeviceInfos(
+      const [
+        BleDeviceInfo(remoteId: 'AA:AA', name: '小培键盘_111111', rssi: -40),
+        BleDeviceInfo(remoteId: 'BB:BB', name: '1号诊室', rssi: -82),
+        BleDeviceInfo(remoteId: 'CC:CC', name: '陌生蓝牙耳机', rssi: -30),
+        BleDeviceInfo(remoteId: 'DD:DD', name: '2号诊室', rssi: -75),
+      ],
+      '键盘',
+      knownRemoteIds: const ['dd:dd', 'BB:BB'],
+    );
+
+    expect(sorted.map((d) => d.remoteId).toList(), [
+      'DD:DD', // 最近曾连接
+      'BB:BB', // 次近曾连接（虽无"键盘"字样且信号弱）
+      'AA:AA', // 名称含键盘
+      'CC:CC', // 其他设备
+    ]);
+  });
+
+  test('resetDeviceName 等待 NAME:RESET 回执并更新本地名称；renameDevice 拦截超长名', () async {
+    final transport = _FakeBleTransport();
+    final ble = BleService(transport, const Duration(seconds: 60));
+    addTearDown(() async {
+      ble.dispose();
+      await transport.close();
+    });
+
+    transport.onConnect = (info, _, onValue) async {
+      final link = _FakeBleLink(info.remoteId)..onValue = onValue;
+      link.onWrite = (bytes) async {
+        final cmd = utf8.decode(bytes);
+        if (cmd.contains('{NAMERESET}')) {
+          onValue(utf8.encode('NAME:RESET:小培键盘_A8F21C\n'));
+        }
+      };
+      return link;
+    };
+
+    expect(await ble.connectTo(device), isTrue);
+    expect(await ble.renameDevice('一二三四五六七八九十'), isFalse); // 30B > 27B
+    final resetName = await ble.resetDeviceName();
+    expect(resetName, '小培键盘_A8F21C');
+    expect(ble.connectedName, '小培键盘_A8F21C');
+    expect(ble.lastName, '小培键盘_A8F21C');
+  });
+
+  test('设备安全锁：CapsLock 5 次开锁 -> 重连自动无感登录 -> 未注册拦截 -> 8 次 CapsLock 物理重置', () async {
+    final transport = _FakeBleTransport();
+    final store = MemoryBleAuthStore(clientId: 'client_phone_a1');
+    final ble = BleService(transport, const Duration(seconds: 60), store);
+    addTearDown(() async {
+      ble.dispose();
+      await transport.close();
+    });
+
+    // 模拟固件内部安全锁状态
+    var fwInit = false;
+    var fwLock = false;
+    var fwAuthed = true;
+    var fwSalt = '';
+    var fwPinHash = '';
+    var fwNonce = '1122334455667788';
+    final fwKeys = <String, String>{};
+    const fwChipId = 'A8F21C';
+
+    transport.onConnect = (info, _, onValue) async {
+      fwAuthed = !fwLock;
+      fwNonce = '1122334455667788';
+      final link = _FakeBleLink(info.remoteId)..onValue = onValue;
+      var rxAccum = '';
+      link.onWrite = (bytes) async {
+        rxAccum += utf8.decode(bytes);
+        while (rxAccum.contains('{') && rxAccum.contains('}')) {
+          final s = rxAccum.indexOf('{');
+          final e = rxAccum.indexOf('}', s);
+          if (e < 0) break;
+          final token = rxAccum.substring(s, e + 1);
+          rxAccum = rxAccum.substring(e + 1);
+
+          if (token == '{AUTH?}') {
+            onValue(utf8.encode(
+              'AUTH:STATUS:lock=${fwLock ? 1 : 0},init=${fwInit ? 1 : 0},authed=${fwAuthed ? 1 : 0},'
+              'id=$fwChipId,salt=$fwSalt,nonce=$fwNonce,count=${fwKeys.length},max=8\n',
+            ));
+          } else if (token.startsWith('{AUTH:SETUP_START:')) {
+            final parts = token.substring(18, token.length - 1).split(':');
+            fwSalt = parts[0];
+            fwPinHash = parts[1];
+            final cid = parts[2];
+            onValue(utf8.encode('AUTH:VERIFY:START:5\n'));
+            for (var step = 1; step <= 5; step++) {
+              onValue(utf8.encode('AUTH:VERIFY:PROGRESS:$step/5\n'));
+            }
+            fwInit = true;
+            fwLock = true;
+            fwAuthed = true;
+            const devKey = 'aabbccddeeff00112233445566778899';
+            fwKeys[cid] = devKey;
+            onValue(utf8.encode('AUTH:OK:SETUP:$devKey\n'));
+          } else if (token.startsWith('{AUTH:LOGIN:')) {
+            final parts = token.substring(12, token.length - 1).split(':');
+            final cid = parts[0];
+            final proof = parts[1];
+            final stored = fwKeys[cid];
+            if (stored != null && computeChallengeProof(stored, fwNonce) == proof) {
+              fwAuthed = true;
+              onValue(utf8.encode('AUTH:OK:LOGIN\n'));
+            } else {
+              onValue(utf8.encode('AUTH:ERR:INVALID_KEY\n'));
+            }
+          } else if (token.startsWith('{AUTH:DISABLE:')) {
+            final proof = token.substring(14, token.length - 1);
+            if (computeChallengeProof(fwPinHash, fwNonce) == proof) {
+              fwLock = false;
+              fwAuthed = true;
+              onValue(utf8.encode('AUTH:OK:DISABLE\n'));
+            } else {
+              onValue(utf8.encode('AUTH:ERR:BAD_PIN:0\n'));
+            }
+          } else if (token.startsWith('{AUTH:ENABLE:')) {
+            final proof = token.substring(13, token.length - 1);
+            if (computeChallengeProof(fwPinHash, fwNonce) == proof) {
+              fwLock = true;
+              fwAuthed = true;
+              onValue(utf8.encode('AUTH:OK:ENABLE\n'));
+            } else {
+              onValue(utf8.encode('AUTH:ERR:BAD_PIN:0\n'));
+            }
+          } else if (token == '{AUTH:RESET_START}') {
+            onValue(utf8.encode('AUTH:VERIFY:START:8\n'));
+            for (var step = 1; step <= 8; step++) {
+              onValue(utf8.encode('AUTH:VERIFY:PROGRESS:$step/8\n'));
+            }
+            fwInit = false;
+            fwLock = false;
+            fwAuthed = true;
+            fwSalt = '';
+            fwPinHash = '';
+            fwKeys.clear();
+            onValue(utf8.encode('AUTH:OK:WIPE\n'));
+          }
+        }
+      };
+      return link;
+    };
+
+    // 1. 首次开启安全锁并跟踪 CapsLock 5 次进度
+    expect(await ble.connectTo(device), isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(ble.isAuthSupported, isTrue);
+    expect(ble.isAuthLocked, isFalse);
+
+    final progressSteps = <int>[];
+    final progSub = ble.verifyProgressStream.listen((p) {
+      if (p != null) progressSteps.add(p.current);
+    });
+    final setupRes = await ble.startSetupLockWithCapsVerify('Pass1234', label: '测试机');
+    await progSub.cancel();
+    expect(setupRes.ok, isTrue);
+    expect(progressSteps, containsAllInOrder([0, 1, 2, 3, 4, 5]));
+    expect(await store.getDeviceKey(fwChipId), isNotNull);
+
+    // 2. 断开重连，验证已注册设备自动无感解锁
+    await ble.disconnect();
+    expect(await ble.connectTo(device), isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    expect(ble.isAuthLocked, isFalse);
+
+    // 3. 关开关保留密码与设备 -> 再开开关无需重注册
+    expect((await ble.disableLockWithPin('Pass1234')).ok, isTrue);
+    expect(ble.authStatus?.lockEnabled, isFalse);
+    expect(ble.authStatus?.initialized, isTrue);
+    expect(fwKeys.isNotEmpty, isTrue);
+    expect((await ble.enableLockWithPin('Pass1234')).ok, isTrue);
+    expect(ble.authStatus?.lockEnabled, isTrue);
+
+    // 4. 清除本机密钥模拟陌生新手机重连 -> 被锁定拦截 sendText -> 8 次 CapsLock 物理重置
+    await store.removeDeviceKey(fwChipId);
+    await ble.disconnect();
+    expect(await ble.connectTo(device), isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    expect(ble.isAuthLocked, isTrue);
+    expect(await ble.sendText('非法输入'), isFalse);
+
+    final resetRes = await ble.startPhysicalResetWithCapsVerify();
+    expect(resetRes.ok, isTrue);
+    expect(ble.isAuthLocked, isFalse);
+    expect(ble.authStatus?.initialized, isFalse);
+  });
+
+  test('ActiveTimingController.setInputMode 独立持久化且切速度预设不覆盖编码模式', () async {
+    final transport = _FakeBleTransport();
+    final ble = BleService(transport, const Duration(seconds: 60));
+    final settings = MockSettingsRepo();
+    final container = ProviderContainer(
+      overrides: [
+        settingsRepositoryProvider.overrideWithValue(settings),
+        bleServiceProvider.overrideWith((_) => ble),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await transport.close();
+    });
+
+    final sent = <String>[];
+    transport.onConnect = (info, _, onValue) async {
+      final link = _FakeBleLink(info.remoteId)..onValue = onValue;
+      link.onWrite = (bytes) async {
+        sent.add(utf8.decode(bytes));
+      };
+      return link;
+    };
+
+    container.read(activeTimingControllerProvider);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(await ble.connectTo(device), isTrue);
+
+    await container
+        .read(activeTimingControllerProvider.notifier)
+        .setInputMode(KeyboardInputMode.linuxUnicode);
+    expect(container.read(activeTimingControllerProvider).inputMode, KeyboardInputMode.linuxUnicode);
+    expect(sent.join(), contains('{CFG:input_mode=3}'));
+
+    // 切换速度预设后，inputMode 仍保持 Linux/信创，不被覆盖
+    await container
+        .read(activeTimingControllerProvider.notifier)
+        .applyPreset(kBuiltInTimingPresets.first);
+    expect(container.read(activeTimingControllerProvider).inputMode, KeyboardInputMode.linuxUnicode);
   });
 }

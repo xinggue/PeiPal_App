@@ -3,8 +3,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../data/services/ble/typing_done_prefs.dart';
 import '../../../data/services/ble/character_sanitizer.dart';
+import '../../../data/services/ble/typing_done_prefs.dart';
 import '../../../data/services/qr/qr_pack_service.dart';
 import '../../../data/services/engine_b/typing_compiler.dart';
 import '../../../data/services/engine_b/typing_text_normalizer.dart';
@@ -15,8 +15,10 @@ import '../../../providers/providers.dart';
 import '../../widgets/chat/qr_code_display_sheet.dart';
 import '../../widgets/chat/char_replacement_confirm_dialog.dart';
 import '../../widgets/common/typing_done_feedback.dart';
+import '../../widgets/ble/ble_auth_dialogs.dart';
 import '../../widgets/ble/ble_connect_manual_sheet.dart';
 import '../../widgets/ble/draggable_typing_overlay.dart';
+import '../../widgets/ble/speed_preset_selector.dart';
 import 'gcode_preview_page.dart';
 
 /// 统一发送交互弹窗（Engine B 发送模式选择器）
@@ -174,6 +176,7 @@ class _TypingSendSheetState extends ConsumerState<TypingSendSheet> {
   Map<String, dynamic> _values = {};
   Set<String> _activeKeys = {};
   bool _isLoading = true;
+  bool _isSpeedExpanded = false;
 
   @override
   void initState() {
@@ -361,13 +364,12 @@ class _TypingSendSheetState extends ConsumerState<TypingSendSheet> {
             const SizedBox(height: 10),
 
             // 模式 1：按字段平铺展开 (默认且全选)
-            Container(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(10),
-                color: activeSelectedMode == TypingSendMode.interactiveDirect
-                    ? Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.25)
-                    : null,
-              ),
+            Material(
+              color: activeSelectedMode == TypingSendMode.interactiveDirect
+                  ? Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.25)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(10),
+              clipBehavior: Clip.antiAlias,
               child: RadioListTile<TypingSendMode>(
                 value: TypingSendMode.interactiveDirect,
                 groupValue: activeSelectedMode,
@@ -382,13 +384,12 @@ class _TypingSendSheetState extends ConsumerState<TypingSendSheet> {
             // 模式 2：按照输入方案录入（常规扫码枪模式下禁用）
             Opacity(
               opacity: isQrStandardScanner ? 0.45 : 1.0,
-              child: Container(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(10),
-                  color: activeSelectedMode == TypingSendMode.pipelineKeepFlow
-                      ? Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.25)
-                      : null,
-                ),
+              child: Material(
+                color: activeSelectedMode == TypingSendMode.pipelineKeepFlow
+                    ? Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.25)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(10),
+                clipBehavior: Clip.antiAlias,
                 child: Column(
                   children: [
                     RadioListTile<TypingSendMode>(
@@ -536,6 +537,10 @@ class _TypingSendSheetState extends ConsumerState<TypingSendSheet> {
                 ),
               ),
               const SizedBox(height: 10),
+              if (!widget.isQrMode) ...[
+                _buildDirectInputOptionsCard(),
+                const SizedBox(height: 10),
+              ],
             ] else
               const Spacer(),
 
@@ -577,6 +582,163 @@ class _TypingSendSheetState extends ConsumerState<TypingSendSheet> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildDirectInputOptionsCard() {
+    final activeTiming = ref.watch(activeTimingControllerProvider);
+    final colorScheme = Theme.of(context).colorScheme;
+    final presetName = activeTiming.matchedPreset?.name ?? '实时参数';
+    final speedText = '${activeTiming.estimatedCharsPerSec.toStringAsFixed(0)} 字/秒';
+    final mode = activeTiming.inputMode;
+    final hintText = mode.requirementHint.isNotEmpty
+        ? mode.requirementHint
+        : 'Windows 默认 Alt 码；如遇新版微软拼音乱码，可切换「微软拼音 vuc」';
+
+    return Container(
+      key: const ValueKey('direct-input-options-card'),
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerLowest,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: colorScheme.outlineVariant.withValues(alpha: 0.55),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // 1. 输入速度行（点击展开预设方格）
+          InkWell(
+            key: const ValueKey('direct-speed-toggle'),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(10)),
+            onTap: () => setState(() => _isSpeedExpanded = !_isSpeedExpanded),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              child: Row(
+                children: [
+                  Icon(Icons.speed, size: 16, color: colorScheme.primary),
+                  const SizedBox(width: 8),
+                  const Text(
+                    '输入速度',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '$presetName · $speedText',
+                      textAlign: TextAlign.end,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: colorScheme.primary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                  Icon(
+                    _isSpeedExpanded
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    size: 18,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_isSpeedExpanded)
+            const Padding(
+              padding: EdgeInsets.fromLTRB(10, 0, 10, 10),
+              child: SpeedPresetSquareGrid(
+                compact: false,
+                showSelectedLabel: false,
+              ),
+            ),
+          Divider(
+            height: 1,
+            color: colorScheme.outlineVariant.withValues(alpha: 0.45),
+          ),
+          // 2. 输入编码行（点击打开编码选择面板）
+          InkWell(
+            key: const ValueKey('direct-input-mode-row'),
+            onTap: () => showInputModePickerSheet(
+              context,
+              current: mode,
+              onSelected: (selected) async {
+                await ref
+                    .read(activeTimingControllerProvider.notifier)
+                    .setInputMode(selected);
+                if (!mounted) return;
+                showAppToast(context, '已切换编码：${selected.shortLabel}');
+              },
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              child: Row(
+                children: [
+                  Icon(Icons.translate_rounded, size: 16, color: colorScheme.primary),
+                  const SizedBox(width: 8),
+                  const Text(
+                    '输入编码',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      mode.shortLabel,
+                      textAlign: TextAlign.end,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: colorScheme.primary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 18,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          // 3. 精简提示条
+          Container(
+            padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+            decoration: BoxDecoration(
+              color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
+              borderRadius: const BorderRadius.vertical(bottom: Radius.circular(9)),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  Icons.info_outline_rounded,
+                  size: 13.5,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: Text(
+                    hintText,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      height: 1.3,
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

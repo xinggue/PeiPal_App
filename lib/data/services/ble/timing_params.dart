@@ -3,6 +3,57 @@ import 'package:uuid/uuid.dart';
 
 const _uuid = Uuid();
 
+/// 固件端 USB-HID 多编码 / 跨平台输入模式（与速度预设独立解耦）。
+enum KeyboardInputMode {
+  winGbk(0, 'Windows GBK', 'Windows GBK (Alt 码)', ''),
+  winMspyVuc(6, '微软拼音 vuc', '微软拼音 V 模式 (vuc Unicode)', '需微软拼音中文全拼，免 Alt 码且支持生僻字'),
+  winMspyVgb(7, '微软拼音 vgb', '微软拼音 V 模式 (vgb GBK)', '需微软拼音中文全拼，免 Alt 码（缺字回退 vuc）'),
+  winUnicodeDec(1, 'Win Unicode 十进制', 'Windows Unicode 十进制', '适用于 Word / WPS / 富文本编辑器'),
+  winUnicodeHex(2, 'Win Unicode 十六进制', 'Windows Unicode 十六进制 (Alt+)', '需系统开启 EnableHexNumpad=1'),
+  linuxUnicode(3, 'Linux / 信创', 'Linux / 信创 Unicode', '使用 Ctrl+Shift+U（麒麟 / 统信 UOS / Linux）'),
+  macosUnicode(4, 'macOS Unicode', 'macOS Unicode (Option+Hex)', '需切换系统「Unicode 十六进制输入」'),
+  asciiOnly(5, '纯英文直键', '纯英文 / 物理直键', '仅输出 ASCII 与控制键');
+
+  final int code;
+  final String shortLabel;
+  final String label;
+  final String requirementHint;
+
+  const KeyboardInputMode(
+    this.code,
+    this.shortLabel,
+    this.label,
+    this.requirementHint,
+  );
+
+  static KeyboardInputMode fromCode(int? code) {
+    for (final m in KeyboardInputMode.values) {
+      if (m.code == code) return m;
+    }
+    return KeyboardInputMode.winGbk;
+  }
+}
+
+String buildInputModeCfg(KeyboardInputMode mode) =>
+    '{CFG:input_mode=${mode.code}}';
+
+/// 从固件 `{CFG?}` 回显中独立提取 `input_mode`（老固件不含此键时返回 null）。
+KeyboardInputMode? parseInputModeFromCfgEcho(String line) {
+  if (!line.startsWith('CFG:')) return null;
+  final body = line.substring(4).trim();
+  if (body.isEmpty) return null;
+  for (final part in body.split(' ')) {
+    final eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    final k = part.substring(0, eq).trim().toLowerCase();
+    if (k == 'input_mode') {
+      final v = int.tryParse(part.substring(eq + 1).trim());
+      if (v != null) return KeyboardInputMode.fromCode(v);
+    }
+  }
+  return null;
+}
+
 /// 统一精简后的核心物理参数定义
 class TimingParamSpec {
   final String key;
@@ -208,23 +259,21 @@ class TimingPreset {
         isBuiltIn: isBuiltIn,
       );
 
-  /// 计算单个中文字符（Alt+5位数字+间隔）的总耗时（毫秒）
-  double get singleCharTotalMs {
-    final hold = values['alt_hold_ms'] ?? 1.0;
-    final dPress = values['alt_digit_press'] ?? 3.5;
-    final dRel = values['alt_digit_release'] ?? 0.5;
-    final altRel = values['alt_release_ms'] ?? 3.0;
-    final gap = values['cjk_gap_ms'] ?? 2.0;
-    // 对齐固件：alt_release 共等待两次
-    return hold + (5 * dPress) + (4 * dRel) + (2 * altRel) + gap;
-  }
+  /// 按指定输入编码模式计算单个字符的总耗时（毫秒），严格对齐固件各模式击键序列。
+  double singleCharTotalMsFor(KeyboardInputMode mode) =>
+      calcSingleCharTotalMs(values, inputMode: mode);
 
-  /// 估算每秒打字速度（字/秒）
-  double get estimatedCharsPerSec {
-    final total = singleCharTotalMs;
-    if (total <= 0) return 0;
-    return 1000.0 / total;
-  }
+  /// 按指定输入编码模式估算每秒打字速度（字/秒）。
+  double estimatedCharsPerSecFor(KeyboardInputMode mode) =>
+      calcEstimatedCharsPerSec(values, inputMode: mode);
+
+  /// 计算单个中文字符（默认 Windows GBK Alt+5位数字+间隔）的总耗时（毫秒）
+  double get singleCharTotalMs =>
+      singleCharTotalMsFor(KeyboardInputMode.winGbk);
+
+  /// 估算每秒打字速度（字/秒，默认 Windows GBK）
+  double get estimatedCharsPerSec =>
+      estimatedCharsPerSecFor(KeyboardInputMode.winGbk);
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -382,6 +431,50 @@ final List<TimingPreset> kBuiltInTimingPresets = [
 Map<String, double> defaultTimingValues() => {
       for (final s in timingParamSpecs) s.key: s.def,
     };
+
+/// 按当前输入编码模式计算单个字符的物理总耗时（毫秒，严格对齐固件无下限直通实现）。
+double calcSingleCharTotalMs(
+  Map<String, double> values, {
+  KeyboardInputMode inputMode = KeyboardInputMode.winGbk,
+}) {
+  final hold = values['alt_hold_ms'] ?? 3.0;
+  final dPress = values['alt_digit_press'] ?? 3.0;
+  final dRel = values['alt_digit_release'] ?? 3.0;
+  final altRel = values['alt_release_ms'] ?? 3.0;
+  final gap = values['cjk_gap_ms'] ?? 3.0;
+
+  switch (inputMode) {
+    case KeyboardInputMode.winGbk:
+    case KeyboardInputMode.winUnicodeDec:
+    case KeyboardInputMode.winUnicodeHex:
+      // Alt + 5 键（5 位数字或 '+' + 4 位 hex），alt_release 等待两次
+      return hold + (5 * dPress) + (4 * dRel) + (2 * altRel) + gap;
+    case KeyboardInputMode.linuxUnicode:
+      // Ctrl+Shift+U + 4 位 hex + Space = 6 次敲击
+      return hold + (6 * dPress) + (4 * dRel) + altRel + gap;
+    case KeyboardInputMode.macosUnicode:
+      // Option + 4 位 hex，alt_release 等待两次
+      return hold + (4 * dPress) + (3 * dRel) + (2 * altRel) + gap;
+    case KeyboardInputMode.winMspyVuc:
+    case KeyboardInputMode.winMspyVgb:
+      // 3 位前缀 (vuc/vgb) + 4 位 hex + Space = 8 次敲击
+      return hold + (8 * dPress) + (6 * dRel) + altRel + gap;
+    case KeyboardInputMode.asciiOnly:
+      final keyPress = values['key_press_ms'] ?? 20.0;
+      final keyGap = values['key_gap_ms'] ?? 20.0;
+      return keyPress + keyGap;
+  }
+}
+
+/// 按当前输入编码模式估算每秒字符速率（字/秒）。
+double calcEstimatedCharsPerSec(
+  Map<String, double> values, {
+  KeyboardInputMode inputMode = KeyboardInputMode.winGbk,
+}) {
+  final total = calcSingleCharTotalMs(values, inputMode: inputMode);
+  if (total <= 0) return 0;
+  return 1000.0 / total;
+}
 
 /// 把一组值拼成固件可消费的命令文本：{CFG:key=v key=v ...}
 /// 保证 cjk_gap_ms 与 ascii_gap_ms 独立下发，并兼容旧固件映射

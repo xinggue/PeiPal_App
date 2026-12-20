@@ -11,7 +11,11 @@ import 'timing_params.dart';
 class TypingDurationEstimator {
   static const double _startupOverheadMs = 150;
 
-  static int estimate(String text, Map<String, double> timingValues) {
+  static int estimate(
+    String text,
+    Map<String, double> timingValues, {
+    KeyboardInputMode inputMode = KeyboardInputMode.winGbk,
+  }) {
     if (text.isEmpty) return 0;
     final v = {...defaultTimingValues(), ...timingValues};
 
@@ -20,7 +24,6 @@ class TypingDurationEstimator {
     final digitPress = v['alt_digit_press'] ?? 3;
     final digitRelease = v['alt_digit_release'] ?? 3;
     final altRelease = v['alt_release_ms'] ?? 3;
-    final cjkGap = v['cjk_gap_ms'] ?? 3;
     final asciiGap = v['ascii_gap_ms'] ?? 20;
     final keyPress = v['key_press_ms'] ?? 20;
     final keyGap = v['key_gap_ms'] ?? 20;
@@ -28,7 +31,14 @@ class TypingDurationEstimator {
     final checkInterval = v['check_interval'] ?? 15;
 
     final altCharMs = hold + 5 * digitPress + 4 * digitRelease + 2 * altRelease;
+    final mspyVCharMs = hold + 8 * digitPress + 6 * digitRelease + altRelease;
+    final cjkCharTotalMs = calcSingleCharTotalMs(v, inputMode: inputMode);
     final keyMs = keyPress + keyGap;
+    final isWinAltMode = inputMode == KeyboardInputMode.winGbk ||
+        inputMode == KeyboardInputMode.winUnicodeDec ||
+        inputMode == KeyboardInputMode.winUnicodeHex;
+    final isMspyVMode = inputMode == KeyboardInputMode.winMspyVuc ||
+        inputMode == KeyboardInputMode.winMspyVgb;
 
     double total = _startupOverheadMs;
     var actions = 0;
@@ -76,13 +86,19 @@ class TypingDurationEstimator {
 
       final code = ch.codeUnitAt(0);
       if (code < 0x80) {
-        if (altAscii && code >= 0x20 && code <= 0x7E) {
+        if (isWinAltMode && altAscii && code >= 0x20 && code <= 0x7E) {
           total += altCharMs + asciiGap;
+        } else if (isMspyVMode &&
+            altAscii &&
+            code >= 0x21 &&
+            code <= 0x7E &&
+            !(code >= 0x30 && code <= 0x39)) {
+          total += mspyVCharMs + asciiGap;
         } else {
           total += _asciiNeedsShift(ch) ? keyMs * 2 : keyMs;
         }
-      } else {
-        total += altCharMs + cjkGap;
+      } else if (inputMode != KeyboardInputMode.asciiOnly) {
+        total += cjkCharTotalMs;
       }
       actions++;
       i++;

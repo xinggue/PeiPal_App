@@ -275,12 +275,37 @@ class _BleConnectManualSheetState extends ConsumerState<BleConnectManualSheet> {
                     itemBuilder: (ctx, i) {
                       final dev = _devices[i];
                       final isConnecting = _connectingId == dev.remoteId;
+                      final known = ble.isKnownDevice(dev.remoteId);
 
                       return ListTile(
                         dense: true,
                         enabled: _connectingId == null,
                         leading: const Icon(Icons.keyboard, color: Colors.teal),
-                        title: Text(dev.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                        title: Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                dev.name.isEmpty ? '(未命名设备)' : dev.name,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                            if (known) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: Colors.teal.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: const Text(
+                                  '连接过该设备',
+                                  style: TextStyle(fontSize: 10.5, color: Colors.teal),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
                         subtitle: Text('${dev.remoteId} · 信号: ${dev.rssi} dBm', style: const TextStyle(fontSize: 11)),
                         trailing: FilledButton.tonal(
                           style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
