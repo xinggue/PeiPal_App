@@ -12,6 +12,7 @@ import '../../../domain/models/content_template.dart';
 import '../../../domain/models/message.dart';
 import '../../../domain/models/patient.dart';
 import '../../../domain/models/template.dart';
+import '../../../providers/privacy_redaction_provider.dart';
 import '../../../providers/providers.dart';
 
 Map<String, String> _decodeRecordJsonMap(String? raw) {
@@ -290,6 +291,7 @@ class _TemplateDryRunSheetState extends ConsumerState<TemplateDryRunSheet> {
           ? messages
           : messages.where((m) => m.id != baseline!.id).toList();
 
+      await ref.read(privacyRedactionConfigProvider.notifier).ready;
       final engine = ref.read(generationEngineProvider);
       final plan = engine.buildPlan(
         template: widget.structureTemplate,
@@ -300,6 +302,7 @@ class _TemplateDryRunSheetState extends ConsumerState<TemplateDryRunSheet> {
         catalogs: {for (final c in catalogList) c.id: c},
         promptConfig: ref.read(llmPromptConfigProvider),
         allMaterials: true,
+        privacyConfig: ref.read(privacyRedactionConfigProvider),
       );
 
       final result = await engine.executePlan(

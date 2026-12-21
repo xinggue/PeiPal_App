@@ -8,6 +8,8 @@ import '../../../domain/models/pipeline_graph.dart';
 import '../../../domain/models/template.dart';
 import '../api/api_service.dart';
 import '../logging/app_log_service.dart';
+import '../privacy/local_ner_engine.dart';
+import '../privacy/privacy_redactor.dart';
 import '../task/app_lifecycle_gate.dart';
 import 'llm_error_mapper.dart';
 import 'output_sanitizer.dart';
@@ -90,12 +92,16 @@ class PipelineExecutor {
   final ApiService _api;
   final Future<void> Function(Duration)? _sleepOverride;
   final AppLifecycleGate _lifecycleGate;
+  final PrivacyNerEngine _nerEngine;
 
   PipelineExecutor(
     this._api, {
-    this._sleepOverride,
+    Future<void> Function(Duration)? sleepOverride,
     AppLifecycleGate? lifecycleGate,
-  }) : _lifecycleGate = lifecycleGate ?? AppLifecycleGate.instance;
+    PrivacyNerEngine? nerEngine,
+  })  : _sleepOverride = sleepOverride,
+        _lifecycleGate = lifecycleGate ?? AppLifecycleGate.instance,
+        _nerEngine = nerEngine ?? OnnxPrivacyNerEngine.instance;
 
   Future<void> _sleep(Duration d) =>
       _sleepOverride != null ? _sleepOverride(d) : Future.delayed(d);
@@ -266,12 +272,20 @@ class PipelineExecutor {
         : [BatchStepPlan(title: '完整文书生成', slots: effectiveSlotList)];
   }
 
-  /// 纯本地编译各阶段 Prompt（用于监视器）。
-  List<DryRunStageItem> dryRun(GenerationPlan plan) {
+  /// 纯本地编译各阶段 Prompt（用于监视器，同步规则兜底）。
+  List<DryRunStageItem> dryRun(
+    GenerationPlan plan, {
+    PrivacyRedactionSession? redactionSession,
+  }) {
     final batches = planBatches(plan);
     final accumulated = <String, String>{};
     final items = <DryRunStageItem>[];
     final runTime = plan.now ?? DateTime.now();
+    final session = redactionSession ??
+        plan.redactionSession ??
+        (plan.privacyConfig.isEnabled
+            ? null
+            : PrivacyRedactionSession.passthrough());
 
     for (int i = 0; i < batches.length; i++) {
       final batch = batches[i];
@@ -282,6 +296,7 @@ class PipelineExecutor {
         batchPrompt: batch.customPrompt,
         batchTitle: batch.title,
         refTime: runTime,
+        redactionSession: session,
       );
 
       items.add(DryRunStageItem(
@@ -299,6 +314,15 @@ class PipelineExecutor {
     }
 
     return items;
+  }
+
+  /// 异步编译各阶段 Prompt（包含端侧本地 NER 脱敏结果，与真实出站完全一致）。
+  Future<List<DryRunStageItem>> dryRunAsync(GenerationPlan plan) async {
+    final session = await StagePromptCompiler.prepareRedactionSession(
+      plan,
+      nerEngine: _nerEngine,
+    );
+    return dryRun(plan, redactionSession: session);
   }
 
   /// 顺序执行管线生成。
@@ -321,6 +345,12 @@ class PipelineExecutor {
     final batches = planBatches(plan);
     final totalStages = batches.length;
     final runTime = plan.now ?? DateTime.now();
+
+    // 跨阶段复用同一份脱敏映射表，确保多阶段请求的前缀完全一致、不破坏 KV Cache。
+    final redactionSession = await StagePromptCompiler.prepareRedactionSession(
+      plan,
+      nerEngine: _nerEngine,
+    );
 
     final accumulatedOutputs = <String, String>{};
     final executedBatchTitles = <String>[];
@@ -367,6 +397,7 @@ class PipelineExecutor {
         batchPrompt: batch.customPrompt,
         batchTitle: batch.title,
         refTime: runTime,
+        redactionSession: redactionSession,
       );
 
       final jsonSchema = OutputSchemaBuilder.build(
@@ -560,15 +591,21 @@ class PipelineExecutor {
       '生成完成 stages=$totalStages duration=${stopwatch.elapsedMilliseconds}ms',
     );
 
+    // 全部阶段完成后再按需还原脱敏占位符，确保中间阶段绝不将真实隐私回传云端。
+    final finalFieldValues = (plan.privacyConfig.isEnabled &&
+            plan.privacyConfig.restoreOutput)
+        ? redactionSession.restoreMap(accumulatedOutputs)
+        : accumulatedOutputs;
+
     // 校验全部字段，记录告警（如选项不符、必填为空）
     final issues = RecordValidator.validateAll(
       slots: plan.template.sortedSlots,
-      values: accumulatedOutputs,
+      values: finalFieldValues,
     );
 
     return GenerationResult(
       isSuccess: true,
-      fieldValues: accumulatedOutputs,
+      fieldValues: finalFieldValues,
       executedBatches: executedBatchTitles,
       stageLogs: stageLogs,
       issues: issues,

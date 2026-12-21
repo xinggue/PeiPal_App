@@ -8,6 +8,7 @@ import 'package:peipal/data/services/compliance/storefront_compliance.dart';
 import 'package:peipal/domain/models/asr_provider.dart';
 import 'package:peipal/domain/models/ocr_provider.dart';
 import 'package:peipal/presentation/pages/onboarding/onboarding_flow.dart';
+import 'package:peipal/presentation/pages/settings/ai_providers_hub_page.dart';
 import 'package:peipal/presentation/pages/settings/about_page.dart';
 import 'package:peipal/presentation/pages/settings/asr_settings_page.dart';
 import 'package:peipal/presentation/pages/settings/document_parser_settings_page.dart';
@@ -277,7 +278,7 @@ void main() {
       expect(find.text('要不要花一分钟学一下？'), findsOneWidget);
     });
 
-    testWidgets('SettingsPage hides LLM only while keeping prompts, OCR, ASR and DocumentParser in China restricted mode', (tester) async {
+    testWidgets('SettingsPage & AiProvidersHubPage hide LLM while keeping prompts, redaction, OCR, ASR and DocumentParser in China restricted mode', (tester) async {
       FlutterSecureStorage.setMockInitialValues({});
       final settings = MockSettingsRepo();
 
@@ -298,7 +299,25 @@ void main() {
       expect(find.text('识别与提示词'), findsOneWidget);
       expect(find.text('人工智能'), findsNothing);
       expect(find.text('大语言模型'), findsNothing);
-      expect(find.text('提示词'), findsOneWidget);
+      expect(find.text('识别服务'), findsOneWidget);
+      expect(find.text('提示词管理'), findsOneWidget);
+      expect(find.text('内容脱敏'), findsOneWidget);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            secureStorageProvider.overrideWithValue(const FlutterSecureStorage()),
+            settingsRepositoryProvider.overrideWithValue(settings),
+            initialStorefrontComplianceProvider.overrideWithValue(
+              const StorefrontComplianceState.chinaRestricted(),
+            ),
+          ],
+          child: const MaterialApp(home: AiProvidersHubPage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('大语言模型'), findsNothing);
       expect(find.text('图像识别'), findsOneWidget);
       expect(find.text('文件解析'), findsOneWidget);
       expect(find.text('语音识别'), findsOneWidget);

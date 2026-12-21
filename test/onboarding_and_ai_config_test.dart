@@ -10,6 +10,7 @@ import 'package:peipal/domain/models/llm_provider.dart';
 import 'package:peipal/domain/models/patient.dart';
 import 'package:peipal/presentation/pages/onboarding/onboarding_flow.dart';
 import 'package:peipal/presentation/pages/patients/patient_list_page.dart';
+import 'package:peipal/presentation/pages/settings/ai_providers_hub_page.dart';
 import 'package:peipal/presentation/pages/settings/api_key_guide_page.dart';
 import 'package:peipal/presentation/pages/settings/asr_settings_page.dart';
 import 'package:peipal/presentation/pages/settings/document_parser_settings_page.dart';
@@ -112,11 +113,28 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('未配置 Key'), findsOneWidget);
+      expect(find.text('供应商管理'), findsOneWidget);
       expect(find.text('获取 API Key'), findsNothing);
       expect(find.text('不知道如何配置？'), findsNothing);
       expect(find.text('点击查看配置教程'), findsNothing);
       expect(find.text('deepseek-flash'), findsNothing);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            secureStorageProvider.overrideWithValue(
+              const FlutterSecureStorage(),
+            ),
+            settingsRepositoryProvider.overrideWithValue(settings),
+          ],
+          child: const MaterialApp(home: AiProvidersHubPage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('获取 API Key 教程'), findsOneWidget);
+      expect(find.text('一键全套配置'), findsOneWidget);
+      expect(find.text('未配置 Key'), findsOneWidget);
 
       for (final page in const <Widget>[
         LlmProvidersPage(),

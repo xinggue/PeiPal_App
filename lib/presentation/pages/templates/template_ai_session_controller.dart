@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../data/services/api/api_service.dart';
 import '../../../data/services/content_template_extractor.dart';
 import '../../../domain/models/template.dart';
+import '../../../providers/privacy_redaction_provider.dart';
 import '../../../providers/providers.dart';
 import '../../widgets/chat/document_collate_sheet.dart';
 import 'ai_attachment_strip.dart';
@@ -324,6 +325,7 @@ class TemplateAiSessionController extends ChangeNotifier {
 
     try {
       await ref.read(extractorConfigProvider.notifier).ready;
+      await ref.read(privacyRedactionConfigProvider.notifier).ready;
       if (_disposed) return;
 
       final result = await ref.read(contentTemplateExtractorProvider).assist(
@@ -336,6 +338,7 @@ class TemplateAiSessionController extends ChangeNotifier {
             history: priorHistory,
             focusSlotKey: focusKey,
             config: ref.read(extractorConfigProvider),
+            privacyConfig: ref.read(privacyRedactionConfigProvider),
             cancelToken: cancelToken,
             onStreamState: (reasoning, partialReply, writingFields) {
               if (_disposed) return;

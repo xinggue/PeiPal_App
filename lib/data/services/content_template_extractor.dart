@@ -8,6 +8,9 @@ import '../../domain/models/message.dart';
 import '../../domain/models/template.dart';
 import 'api/api_service.dart';
 import 'api/extractor_config.dart';
+import 'privacy/local_ner_engine.dart';
+import 'privacy/privacy_redaction_config.dart';
+import 'privacy/privacy_redactor.dart';
 
 /// Current canvas draft state for one slot.
 class TemplateSlotDraft {
@@ -826,6 +829,8 @@ class ContentTemplateExtractor {
     List<TemplateChatTurn> history = const [],
     String? focusSlotKey,
     ExtractorConfig? config,
+    PrivacyRedactionConfig privacyConfig = PrivacyRedactionConfig.defaults,
+    PrivacyNerEngine? nerEngine,
     CancelToken? cancelToken,
     void Function(String chunk, String accumulated)? onChunk,
     void Function(String reasoning, String partialReply, bool writingFields)?
@@ -847,11 +852,32 @@ class ContentTemplateExtractor {
       config: config,
     );
 
-    final historyMessages = <Map<String, String>>[
+    var outboundUser = prompt.user;
+    final rawHistory = <Map<String, String>>[
       for (final turn in history)
         if (turn.promptText.trim().isNotEmpty)
           {'role': turn.role, 'content': turn.promptText.trim()},
     ];
+
+    List<Map<String, String>> historyMessages = rawHistory;
+    if (privacyConfig.isEnabled) {
+      final session = await PrivacyRedactor.prepareSession(
+        config: privacyConfig,
+        corpusTexts: [
+          outboundUser,
+          for (final h in rawHistory) h['content'] ?? '',
+        ],
+        nerEngine: nerEngine ?? OnnxPrivacyNerEngine.instance,
+      );
+      outboundUser = session.redact(outboundUser);
+      historyMessages = [
+        for (final h in rawHistory)
+          {
+            'role': h['role']!,
+            'content': session.redact(h['content']!),
+          },
+      ];
+    }
 
     final schema = buildResponseSchema(editableSlots);
     FormatException? lastError;
@@ -859,8 +885,8 @@ class ContentTemplateExtractor {
     for (var attempt = 0; attempt < 2; attempt++) {
       var capturedReasoning = '';
       final effectiveUser = attempt == 0
-          ? prompt.user
-          : '${prompt.user}\n\n【格式纠正】：上一次输出无法解析为 JSON（${lastError?.message ?? "格式错误"}），请严格只输出一个合法 JSON 对象，勿附带任何解释或 Markdown 围栏。';
+          ? outboundUser
+          : '$outboundUser\n\n【格式纠正】：上一次输出无法解析为 JSON（${lastError?.message ?? "格式错误"}），请严格只输出一个合法 JSON 对象，勿附带任何解释或 Markdown 围栏。';
       final raw = await _api.chatCompletion(
         systemPrompt: prompt.system,
         userPrompt: effectiveUser,

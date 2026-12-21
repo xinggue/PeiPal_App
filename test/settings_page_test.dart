@@ -61,8 +61,11 @@ void main() {
       expect(find.text('文书快捷生成管理'), findsOneWidget);
       expect(find.text('快捷生成预设'), findsNothing);
       expect(find.byIcon(Icons.bolt_outlined), findsNothing);
-      expect(find.text('已开启'), findsOneWidget);
+      expect(find.text('已开启'), findsNWidgets(2));
       expect(find.text('1 个置顶'), findsOneWidget);
+      expect(find.text('供应商管理'), findsOneWidget);
+      expect(find.text('提示词管理'), findsOneWidget);
+      expect(find.text('内容脱敏'), findsOneWidget);
       expect(find.text('已连接'), findsOneWidget);
       expect(find.text('ESP32S3 键盘_01'), findsOneWidget);
 

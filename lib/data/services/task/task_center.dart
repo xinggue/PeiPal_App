@@ -14,6 +14,7 @@ import '../../../domain/models/record_meta.dart';
 import '../generation/output_sanitizer.dart';
 import '../generation/pipeline_executor.dart';
 import '../generation/stage_prompt_compiler.dart';
+import '../privacy/privacy_redactor.dart';
 import '../../../providers/background_task_settings_provider.dart';
 import '../../../providers/providers.dart';
 import 'app_lifecycle_gate.dart';
@@ -385,16 +386,31 @@ class TaskCenter extends ChangeNotifier {
     required String patientName,
   }) {
     final taskId = _uuid.v4();
-    final flatPrompt = StagePromptCompiler.compileFlatManualPrompt(plan);
+    final effectivePlan = (plan.redactionSession != null ||
+            !plan.privacyConfig.isEnabled)
+        ? plan
+        : plan.withRedactionSession(
+            PrivacyRedactor.prepareSyncRulesOnly(
+              config: plan.privacyConfig,
+              knownNames: [plan.patient.name],
+              knownIds: [
+                if (plan.patient.medicalRecordNumber != null &&
+                    plan.patient.medicalRecordNumber!.trim().isNotEmpty)
+                  plan.patient.medicalRecordNumber!,
+              ],
+            ),
+          );
+    final flatPrompt =
+        StagePromptCompiler.compileFlatManualPrompt(effectivePlan);
 
     final task = BackgroundTask(
       id: taskId,
       type: TaskType.generation,
       patientId: patientId,
       patientName: patientName,
-      title: '手动模式 · ${plan.template.name}',
+      title: '手动模式 · ${effectivePlan.template.name}',
       stageDescription: '等待贴回外部 AI 回复',
-      generationPlan: plan,
+      generationPlan: effectivePlan,
       isManual: true,
       manualPrompt: flatPrompt,
     );
@@ -424,10 +440,15 @@ class TaskCenter extends ChangeNotifier {
       task.stageDescription = '正在解析贴回的文书数据...';
       notifyListeners();
 
-      final sanitizedValues = OutputSanitizer.sanitize(
+      final rawSanitized = OutputSanitizer.sanitize(
         rawResponse: rawResponse,
         batchSlots: effectiveSlotList,
       );
+      final sanitizedValues = (plan.privacyConfig.isEnabled &&
+              plan.privacyConfig.restoreOutput &&
+              plan.redactionSession != null)
+          ? plan.redactionSession!.restoreMap(rawSanitized)
+          : rawSanitized;
 
       final issues = RecordValidator.validateAll(
         slots: effectiveSlotList,

@@ -28,6 +28,8 @@ import '../presentation/pages/settings/timing_settings_page.dart';
 import '../presentation/pages/settings/ble_connect_page.dart';
 import '../presentation/pages/settings/qr_settings_page.dart';
 import '../presentation/pages/settings/llm_prompt_settings_page.dart';
+import '../presentation/pages/settings/ai_providers_hub_page.dart';
+import '../presentation/pages/settings/privacy_redaction_settings_page.dart';
 import '../presentation/pages/settings/prompt_settings_page.dart';
 import '../presentation/pages/settings/extractor_settings_page.dart';
 import '../presentation/pages/settings/llm_providers_page.dart';
@@ -264,6 +266,11 @@ final routerProvider = Provider<GoRouter>((ref) {
         builder: (context, state) => const QrSettingsPage(),
       ),
       GoRoute(
+        path: '/settings/ai-providers',
+        name: 'ai_providers_hub',
+        builder: (context, state) => const AiProvidersHubPage(),
+      ),
+      GoRoute(
         path: '/settings/llm-providers',
         name: 'llm_providers',
         builder: (context, state) => const LlmProvidersPage(),
@@ -282,6 +289,11 @@ final routerProvider = Provider<GoRouter>((ref) {
         path: '/settings/prompts',
         name: 'prompt_settings',
         builder: (context, state) => const PromptSettingsPage(),
+      ),
+      GoRoute(
+        path: '/settings/privacy-redaction',
+        name: 'privacy_redaction_settings',
+        builder: (context, state) => const PrivacyRedactionSettingsPage(),
       ),
       GoRoute(
         path: '/settings/llm',

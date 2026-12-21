@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:peipal/data/services/api/api_service.dart';
 import 'package:peipal/data/services/api/llm_prompt_config.dart';
+import 'package:peipal/data/services/privacy/privacy_redaction_config.dart';
 import 'package:peipal/data/services/processing_service.dart';
 import 'package:peipal/data/services/task/task_center.dart';
 import 'package:peipal/data/services/generation_engine.dart';
@@ -127,7 +128,7 @@ void main() {
       expect(compiled.userPrompt, contains('【当前生成时间】：2026-10-14 16:30 (星期三)'));
     });
 
-    test('masks patient names longer than two characters', () {
+    test('redacts subject names with domain-agnostic placeholder by default', () {
       final maskedPatient =
           Patient(name: '欧阳娜娜', gender: Gender.female, age: 30);
       final plan = GenerationPlan(
@@ -145,13 +146,13 @@ void main() {
         accumulatedOutputs: {},
       );
 
-      expect(compiled.userPrompt, contains('名称: 欧**娜'));
+      expect(compiled.userPrompt, contains('名称: [姓名1]'));
       expect(compiled.userPrompt, isNot(contains('欧阳娜娜')));
       expect(compiled.userPrompt, contains('【本次聊天记录与材料】'));
       expect(compiled.userPrompt, contains('[用户消息][文字]'));
     });
 
-    test('keeps two-character patient names unmasked', () {
+    test('redacts two-character names by default and keeps raw when redaction off', () {
       final plan = GenerationPlan(
         template: template,
         patient: patient,
@@ -165,7 +166,22 @@ void main() {
         accumulatedOutputs: {},
       );
 
-      expect(compiled.userPrompt, contains('名称: 张三'));
+      expect(compiled.userPrompt, contains('名称: [姓名1]'));
+      expect(compiled.userPrompt, isNot(contains('张三')));
+
+      final offPlan = GenerationPlan(
+        template: template,
+        patient: patient,
+        rawChatStream: [],
+        historicalRecords: [],
+        privacyConfig: PrivacyRedactionConfig.disabled,
+      );
+      final offCompiled = StagePromptCompiler.compile(
+        plan: offPlan,
+        batchSlots: [slotHpi],
+        accumulatedOutputs: {},
+      );
+      expect(offCompiled.userPrompt, contains('名称: 张三'));
     });
 
     test('injects catalog diagnoses driven by @Mention in guidance', () {
@@ -223,7 +239,8 @@ void main() {
       expect(compiled.userPrompt, isNot(contains('2型糖尿病')));
       expect(compiled.systemPrompt, contains('严谨书写'));
       expect(compiled.userPrompt, contains('请针对心内科体征推断'));
-      expect(compiled.userPrompt, contains('张三'));
+      expect(compiled.userPrompt, contains('名称: [姓名1]'));
+      expect(compiled.userPrompt, isNot(contains('张三')));
       expect(compiled.userPrompt, contains('患者3天前出现胸骨后压榨性疼痛'));
       expect(compiled.userPrompt, contains('胸痛3天'));
     });
@@ -1087,7 +1104,8 @@ I will output a standard concise 查体 with caveat. Since JSON only.{"查体":"
       expect(prompt, contains('===== 系统要求与字段规范 ====='));
       expect(prompt, contains('主诉'));
       expect(prompt, contains('现病史'));
-      expect(prompt, contains('王五'));
+      expect(prompt, contains('名称: [姓名1]'));
+      expect(prompt, isNot(contains('王五')));
       expect(prompt, contains('头晕3天伴乏力'));
       expect(prompt, contains('===== 最终输出要求 ====='));
 

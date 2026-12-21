@@ -48,6 +48,7 @@ dependencies:
   flutter_slidable: ^4.0.3
   flutter_image_compress: ^2.5.1
   paddle_ocr_flutter: ^0.0.3
+  onnxruntime_plus: ^1.5.0
   sqflite_common_ffi: ^2.4.4
   file_selector: ^1.1.0
   archive: ^4.5.2
@@ -66,6 +67,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/data/icd_knowledge.db
+    - assets/models/privacy_ner/
     - assets/icons/app_icon.png
     - assets/icons/deepseek.png
     - assets/icons/zhipu.png

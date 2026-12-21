@@ -14,6 +14,8 @@ import 'package:peipal/data/repositories/settings_repository.dart';
 import 'package:peipal/data/repositories/template_repository.dart';
 import 'package:peipal/data/services/api/api_config.dart';
 import 'package:peipal/data/services/api/extractor_config.dart';
+import 'package:peipal/data/services/privacy/local_ner_engine.dart';
+import 'package:peipal/data/services/privacy/privacy_redaction_config.dart';
 import 'package:peipal/data/services/content_template_extractor.dart';
 import 'package:peipal/domain/generation/generation_log.dart';
 import 'package:peipal/domain/models/content_template.dart';
@@ -181,6 +183,8 @@ class _ScriptedAssistant implements ContentTemplateExtractor {
     List<TemplateChatTurn> history = const [],
     String? focusSlotKey,
     ExtractorConfig? config,
+    PrivacyRedactionConfig privacyConfig = PrivacyRedactionConfig.defaults,
+    PrivacyNerEngine? nerEngine,
     CancelToken? cancelToken,
     void Function(String chunk, String accumulated)? onChunk,
     void Function(String reasoning, String partialReply, bool writingFields)?

@@ -7,6 +7,8 @@ import '../../../domain/models/message.dart';
 import '../../../domain/models/patient.dart';
 import '../../../domain/models/template.dart';
 import '../api/llm_prompt_config.dart';
+import '../privacy/local_ner_engine.dart';
+import '../privacy/privacy_redactor.dart';
 import '../processing_service.dart';
 
 class CompiledBatchPrompt {
@@ -22,11 +24,94 @@ class CompiledBatchPrompt {
 class StagePromptCompiler {
   static final _dateFormat = DateFormat('yyyy-MM-dd HH:mm');
 
+  /// Extracts all outbound text fragments from [plan] for pre-building a
+  /// deterministic session-scoped [PrivacyRedactionSession].
+  static List<String> _collectCorpusTexts(GenerationPlan plan) {
+    final texts = <String>[];
+    if (plan.patient.notes != null && plan.patient.notes!.trim().isNotEmpty) {
+      texts.add(plan.patient.notes!);
+    }
+    for (final m in plan.historicalRecords) {
+      final json = m.recordJson;
+      if (json != null && json.trim().isNotEmpty) {
+        texts.add(json);
+      }
+    }
+    for (final m in plan.rawChatStream) {
+      final textContent = m.content?.trim() ?? '';
+      final asrContent = ProcessingService.isFailureText(m.transcribedText)
+          ? ''
+          : (m.transcribedText?.trim() ?? '');
+      final ocrContent = m.type == MessageType.document
+          ? m.usableDocumentText
+          : ProcessingService.isFailureText(m.extractedText)
+              ? ''
+              : (m.extractedText?.trim() ?? '');
+
+      if (ocrContent.isNotEmpty) {
+        texts.add(ocrContent);
+      } else if (asrContent.isNotEmpty) {
+        texts.add(asrContent);
+      } else if (textContent.isNotEmpty && m.type != MessageType.document) {
+        texts.add(textContent);
+      }
+    }
+    if (plan.extraInstructions != null &&
+        plan.extraInstructions!.trim().isNotEmpty) {
+      texts.add(plan.extraInstructions!.trim());
+    }
+    return texts;
+  }
+
+  /// Prepares a session-scoped redaction table (including on-device NER if
+  /// enabled) once before multi-stage compilation so prefix caches remain stable.
+  static Future<PrivacyRedactionSession> prepareRedactionSession(
+    GenerationPlan plan, {
+    PrivacyNerEngine? nerEngine,
+  }) async {
+    if (plan.redactionSession != null) return plan.redactionSession!;
+    if (!plan.privacyConfig.isEnabled) {
+      return PrivacyRedactionSession.passthrough();
+    }
+    return PrivacyRedactor.prepareSession(
+      config: plan.privacyConfig,
+      knownNames: [plan.patient.name],
+      knownIds: [
+        if (plan.patient.medicalRecordNumber != null &&
+            plan.patient.medicalRecordNumber!.trim().isNotEmpty)
+          plan.patient.medicalRecordNumber!,
+      ],
+      corpusTexts: _collectCorpusTexts(plan),
+      nerEngine: nerEngine,
+    );
+  }
+
+  static PrivacyRedactionSession _resolveSyncRedactionSession(
+    GenerationPlan plan,
+    PrivacyRedactionSession? override,
+  ) {
+    final existing = override ?? plan.redactionSession;
+    if (existing != null) return existing;
+    if (!plan.privacyConfig.isEnabled) {
+      return PrivacyRedactionSession.passthrough();
+    }
+    return PrivacyRedactor.prepareSyncRulesOnly(
+      config: plan.privacyConfig,
+      knownNames: [plan.patient.name],
+      knownIds: [
+        if (plan.patient.medicalRecordNumber != null &&
+            plan.patient.medicalRecordNumber!.trim().isNotEmpty)
+          plan.patient.medicalRecordNumber!,
+      ],
+      corpusTexts: _collectCorpusTexts(plan),
+    );
+  }
+
   /// Compiles system and user prompts for an execution batch.
   ///
   /// 顺序按“越静态越靠前、越动态越靠后”编排，最大化多阶段与重复生成时的前缀缓存命中率：
   /// - System Prompt：仅包含跨阶段不变的静态块（角色定位、输出格式、全文规范等）；
-  /// - User Prompt：患者基础信息 → 既往文书 → 聊天与OCR/ASR材料 → 特别补充要求 → 当前生成时间 → 前置阶段已生成字段 → 本阶段专属指引与目标字段规格。
+  /// - User Prompt：会话基础信息 → 既往文书 → 聊天与OCR/ASR材料 → 特别补充要求 → 当前生成时间 → 前置阶段已生成字段 → 本阶段专属指引与目标字段规格。
   static CompiledBatchPrompt compile({
     required GenerationPlan plan,
     required List<TemplateSlot> batchSlots,
@@ -34,7 +119,9 @@ class StagePromptCompiler {
     String? batchPrompt, // node or group custom prompt
     String? batchTitle,
     DateTime? refTime,
+    PrivacyRedactionSession? redactionSession,
   }) {
+    final redaction = _resolveSyncRedactionSession(plan, redactionSession);
     final systemBuffer = StringBuffer();
     final stageTaskBuffer = StringBuffer();
     final userBuffer = StringBuffer();
@@ -183,27 +270,33 @@ class StagePromptCompiler {
 
     // ---------------- User Prompt (静态/共享素材在前 → 动态/阶段任务在后) ----------------
 
-    // 1. Patient Baseline Profile (会话内不变)
+    // 1. Session Baseline Profile (会话内不变)
     userBuffer.writeln('【会话基础信息】：');
-    userBuffer.write('名称: ${_maskName(plan.patient.name)}，性别: ${plan.patient.gender.label}');
+    final subjectName = redaction.isEnabled
+        ? redaction.redactSubjectName(plan.patient.name)
+        : plan.patient.name.trim();
+    userBuffer.write('名称: $subjectName，性别: ${plan.patient.gender.label}');
     if (plan.patient.age != null) userBuffer.write('，年龄: ${plan.patient.age}岁');
     if (plan.patient.medicalRecordNumber != null &&
         plan.patient.medicalRecordNumber!.isNotEmpty) {
-      userBuffer.write('，编号: ${plan.patient.medicalRecordNumber}');
+      final subjectId = redaction.isEnabled
+          ? redaction.redactSubjectId(plan.patient.medicalRecordNumber!)
+          : plan.patient.medicalRecordNumber!;
+      userBuffer.write('，编号: $subjectId');
     }
     if (plan.patient.notes != null && plan.patient.notes!.isNotEmpty) {
-      userBuffer.write('\n备注: ${plan.patient.notes}');
+      userBuffer.write('\n备注: ${redaction.redact(plan.patient.notes!)}');
     }
     userBuffer.writeln();
 
-    // 2. Historical Past Medical Records (历次已生成病历卡片，跨阶段不变且按时间只追加)
+    // 2. Historical Past Records (历次已生成文书卡片，跨阶段不变且按时间只追加)
     if (plan.historicalRecords.isNotEmpty) {
       userBuffer.writeln('\n【既往已生成文书背景 (请保持前后连贯一致)】：');
       for (int i = 0; i < plan.historicalRecords.length; i++) {
         final m = plan.historicalRecords[i];
         final timeStr = _dateFormat.format(m.createdAt);
         userBuffer.writeln('--- 历史文书 #${i + 1} ($timeStr) ---');
-        userBuffer.writeln(m.recordJson ?? '');
+        userBuffer.writeln(redaction.redact(m.recordJson ?? ''));
       }
     }
 
@@ -218,30 +311,38 @@ class StagePromptCompiler {
             m.sender == MessageSender.user ? '用户消息' : '系统消息';
 
         final textContent = m.content?.trim() ?? '';
-        // 识别失败的占位文本不是临床素材，直接丢弃
+        // 识别失败的占位文本不是素材，直接丢弃
         final asrContent = ProcessingService.isFailureText(m.transcribedText)
             ? ''
             : (m.transcribedText?.trim() ?? '');
-        final ocrContent = m.type == MessageType.document ? m.usableDocumentText : ProcessingService.isFailureText(m.extractedText)
-            ? ''
-            : (m.extractedText?.trim() ?? '');
+        final ocrContent = m.type == MessageType.document
+            ? m.usableDocumentText
+            : ProcessingService.isFailureText(m.extractedText)
+                ? ''
+                : (m.extractedText?.trim() ?? '');
 
         if (ocrContent.isNotEmpty) {
           final typeLabel = m.type == MessageType.document ? '文档提取' : '图片OCR';
-          userBuffer.writeln('[$timeStr] [用户消息][$typeLabel] $ocrContent');
+          userBuffer.writeln(
+            '[$timeStr] [用户消息][$typeLabel] ${redaction.redact(ocrContent)}',
+          );
         } else if (asrContent.isNotEmpty) {
-          userBuffer.writeln('[$timeStr] [用户消息][语音转写] $asrContent');
+          userBuffer.writeln(
+            '[$timeStr] [用户消息][语音转写] ${redaction.redact(asrContent)}',
+          );
         } else if (textContent.isNotEmpty && m.type != MessageType.document) {
-          userBuffer.writeln('[$timeStr] [$senderLabel][文字] $textContent');
+          userBuffer.writeln(
+            '[$timeStr] [$senderLabel][文字] ${redaction.redact(textContent)}',
+          );
         }
       }
     }
 
-    // 4. Special Clinical Instructions / Extra Requirements from Clinician (单次生成内跨阶段不变)
+    // 4. Special Extra Requirements (单次生成内跨阶段不变)
     if (plan.extraInstructions != null &&
         plan.extraInstructions!.trim().isNotEmpty) {
       userBuffer.writeln('\n【本次生成特别补充要求与指示 (最高优先级准则)】：');
-      userBuffer.writeln(plan.extraInstructions!.trim());
+      userBuffer.writeln(redaction.redact(plan.extraInstructions!.trim()));
     }
 
     // 5. Generation Timestamp Baseline (锚定本次生成时间，置于大段静态素材之后以避免隔分钟重跑导致素材前缀失效)
@@ -336,7 +437,10 @@ class StagePromptCompiler {
   }
 
   /// 平铺编译完整单阶段 Prompt（用于手动挡：无多阶段切分，将所有字段要求与全部上下文材料平铺拼装）
-  static String compileFlatManualPrompt(GenerationPlan plan) {
+  static String compileFlatManualPrompt(
+    GenerationPlan plan, {
+    PrivacyRedactionSession? redactionSession,
+  }) {
     final effectiveSlotList = plan.selectedSlotKeys != null
         ? plan.template.sortedSlots
             .where((s) => plan.selectedSlotKeys!.contains(s.key))
@@ -348,6 +452,7 @@ class StagePromptCompiler {
       batchSlots: effectiveSlotList,
       accumulatedOutputs: const {},
       batchTitle: '完整文书生成',
+      redactionSession: redactionSession,
     );
 
     final exampleKeys = effectiveSlotList.take(3).map((s) => '  "${s.key}": "..."').join(',\n');
@@ -387,20 +492,6 @@ $exampleKeys
     names.putIfAbsent('diagnosis', () => '诊断');
     names.putIfAbsent('procedure', () => '手术');
     return names;
-  }
-
-  /// 对患者姓名做轻度模糊：超过 2 个字符时保留首尾，中间逐字替换为 *。
-  static String _maskName(String name) {
-    final value = name.trim();
-    final chars = value.runes.toList();
-    if (chars.length <= 2) return value;
-
-    final buffer = StringBuffer(String.fromCharCode(chars.first));
-    for (var i = 1; i < chars.length - 1; i++) {
-      buffer.write('*');
-    }
-    buffer.write(String.fromCharCode(chars.last));
-    return buffer.toString();
   }
 
   static String _typeLabel(SlotType t) => switch (t) {

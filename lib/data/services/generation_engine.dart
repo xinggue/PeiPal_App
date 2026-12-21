@@ -12,6 +12,10 @@ import '../../domain/models/template.dart';
 import 'api/api_service.dart';
 import 'api/llm_prompt_config.dart';
 import 'generation/pipeline_executor.dart';
+import 'generation/stage_prompt_compiler.dart';
+import 'privacy/local_ner_engine.dart';
+import 'privacy/privacy_redaction_config.dart';
+import 'privacy/privacy_redactor.dart';
 import 'task/app_lifecycle_gate.dart';
 
 /// Generation Engine A (domain-agnostic).
@@ -22,15 +26,19 @@ import 'task/app_lifecycle_gate.dart';
 /// any structured document workflow.
 class GenerationEngine {
   final PipelineExecutor _executor;
+  final PrivacyNerEngine _nerEngine;
 
   GenerationEngine(
     ApiService api, {
     Future<void> Function(Duration)? sleepOverride,
     AppLifecycleGate? lifecycleGate,
-  }) : _executor = PipelineExecutor(
+    PrivacyNerEngine? nerEngine,
+  })  : _nerEngine = nerEngine ?? OnnxPrivacyNerEngine.instance,
+        _executor = PipelineExecutor(
           api,
           sleepOverride: sleepOverride,
           lifecycleGate: lifecycleGate,
+          nerEngine: nerEngine,
         );
 
   /// 预规划阶段列表（供 UI 提前画出阶段列表、计算总批次数）。
@@ -59,6 +67,19 @@ class GenerationEngine {
   List<DryRunStageItem> dryRun(GenerationPlan plan) =>
       _executor.dryRun(plan);
 
+  /// Performs async dry-run prompt compilation including local NER redaction.
+  Future<List<DryRunStageItem>> dryRunAsync(GenerationPlan plan) =>
+      _executor.dryRunAsync(plan);
+
+  /// Pre-compiles a deterministic redaction session (including local NER) for [plan].
+  Future<PrivacyRedactionSession> prepareRedactionSession(
+    GenerationPlan plan,
+  ) =>
+      StagePromptCompiler.prepareRedactionSession(
+        plan,
+        nerEngine: _nerEngine,
+      );
+
   /// Helper to package inputs into a [GenerationPlan].
   ///
   /// 保证：输入消息无论以何种顺序传入，内部一律先按 [createdAt] 升序排序，
@@ -77,6 +98,7 @@ class GenerationEngine {
     String? extraInstructions,
     String? reasoningEffortOverride,
     DateTime? now,
+    PrivacyRedactionConfig privacyConfig = PrivacyRedactionConfig.defaults,
   }) {
     // 强制按时间正序排序
     final sortedMessages = List<Message>.from(chatMessages)
@@ -138,6 +160,7 @@ class GenerationEngine {
       extraInstructions: extraInstructions,
       reasoningEffortOverride: reasoningEffortOverride,
       now: now,
+      privacyConfig: privacyConfig,
     );
   }
 }

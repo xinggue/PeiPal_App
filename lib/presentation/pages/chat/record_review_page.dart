@@ -18,6 +18,7 @@ import '../../../domain/models/message.dart';
 import '../../../domain/models/patient.dart';
 import '../../../domain/models/pipeline_graph.dart';
 import '../../../domain/models/template.dart';
+import '../../../providers/privacy_redaction_provider.dart';
 import '../../../providers/providers.dart';
 import '../../../providers/storefront_compliance_provider.dart';
 import '../../widgets/diagnosis/his_diagnosis_picker.dart';
@@ -431,6 +432,7 @@ class _RecordReviewPageState extends ConsumerState<RecordReviewPage> {
         '除上述指定字段外，其余字段必须原样照抄，不得改动。';
 
     await ref.read(llmPromptConfigProvider.notifier).ready;
+    await ref.read(privacyRedactionConfigProvider.notifier).ready;
     if (!mounted) return;
 
     final catalogList = await ref.read(catalogsProvider.future);
@@ -447,6 +449,7 @@ class _RecordReviewPageState extends ConsumerState<RecordReviewPage> {
           promptConfig: ref.read(llmPromptConfigProvider),
           allMaterials: _message?.recordMeta?.allMaterials ?? true,
           extraInstructions: extraInstructions,
+          privacyConfig: ref.read(privacyRedactionConfigProvider),
         );
 
     final newMsgId = await Navigator.push<String?>(

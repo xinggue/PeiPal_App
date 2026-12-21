@@ -1,4 +1,6 @@
 import '../../data/services/api/llm_prompt_config.dart';
+import '../../data/services/privacy/privacy_redaction_config.dart';
+import '../../data/services/privacy/privacy_redactor.dart';
 import '../../domain/models/catalog_definition.dart';
 import '../../domain/models/content_template.dart';
 import '../../domain/models/message.dart';
@@ -41,6 +43,12 @@ class GenerationPlan {
   /// 生成基准时间（为测试和重现性提供确定性；不传则使用当前时间）
   final DateTime? now;
 
+  /// 出站隐私脱敏配置（默认开启标准档位）
+  final PrivacyRedactionConfig privacyConfig;
+
+  /// 预编译的会话级脱敏上下文（可选；若已预先通过本地 NER 编译，则跨阶段直接复用以保持前缀缓存一致）
+  final PrivacyRedactionSession? redactionSession;
+
   const GenerationPlan({
     required this.template,
     this.contentTemplate,
@@ -55,5 +63,27 @@ class GenerationPlan {
     this.extraInstructions,
     this.reasoningEffortOverride,
     this.now,
+    this.privacyConfig = PrivacyRedactionConfig.defaults,
+    this.redactionSession,
   });
+
+  GenerationPlan withRedactionSession(PrivacyRedactionSession session) {
+    return GenerationPlan(
+      template: template,
+      contentTemplate: contentTemplate,
+      patient: patient,
+      rawChatStream: rawChatStream,
+      historicalRecords: historicalRecords,
+      catalogEntriesByType: catalogEntriesByType,
+      catalogs: catalogs,
+      promptConfig: promptConfig,
+      allMaterials: allMaterials,
+      selectedSlotKeys: selectedSlotKeys,
+      extraInstructions: extraInstructions,
+      reasoningEffortOverride: reasoningEffortOverride,
+      now: now,
+      privacyConfig: privacyConfig,
+      redactionSession: session,
+    );
+  }
 }

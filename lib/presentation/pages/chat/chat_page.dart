@@ -12,6 +12,7 @@ import '../../../domain/models/template.dart';
 import '../../../domain/models/content_template.dart';
 import '../../../data/repositories/message_repository.dart';
 import '../../../data/services/media/media_storage.dart';
+import '../../../providers/privacy_redaction_provider.dart';
 import '../../../providers/providers.dart';
 import '../../../providers/quick_generation_presets_provider.dart';
 import '../../../providers/storefront_compliance_provider.dart';
@@ -315,6 +316,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
     if (!mounted) return null;
 
     await ref.read(llmPromptConfigProvider.notifier).ready;
+    await ref.read(privacyRedactionConfigProvider.notifier).ready;
     if (!mounted) return null;
 
     final catalogList = await ref.read(catalogsProvider.future);
@@ -333,6 +335,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       selectedSlotKeys: wizardResult.selectedSlotKeys,
       extraInstructions: wizardResult.extraInstructions,
       reasoningEffortOverride: wizardResult.reasoningEffort,
+      privacyConfig: ref.read(privacyRedactionConfigProvider),
     );
 
     return (
@@ -429,10 +432,14 @@ class _ChatPageState extends ConsumerState<ChatPage> {
     }
 
     if (useManual) {
+      final engine = ref.read(generationEngineProvider);
+      final redactionSession = await engine.prepareRedactionSession(inputs.plan);
+      if (!mounted) return;
+      final redactedPlan = inputs.plan.withRedactionSession(redactionSession);
       final taskId = ref.read(taskCenterProvider).startManualGenerationTask(
-        plan: inputs.plan,
+        plan: redactedPlan,
         patientId: widget.patientId,
-        patientName: inputs.plan.patient.name,
+        patientName: redactedPlan.patient.name,
       );
       final task = ref.read(taskCenterProvider).getTask(taskId);
       if (task?.manualPrompt != null) {
@@ -625,7 +632,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
     if (inputs == null || !mounted) return;
 
     final engine = ref.read(generationEngineProvider);
-    final stages = engine.dryRun(inputs.plan);
+    final stages = await engine.dryRunAsync(inputs.plan);
 
     if (mounted) {
       Navigator.push(

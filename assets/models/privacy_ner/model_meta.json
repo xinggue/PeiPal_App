@@ -1,0 +1,22 @@
+{
+  "version": "minirbt-h288-ner-zh-int8-v1",
+  "source_model": "IcyKallen/bert-mini-finetuned-ner-chinese",
+  "license": "Apache-2.0",
+  "max_seq_len": 512,
+  "vocab_size": 21128,
+  "onnx_filename": "model.int8.onnx",
+  "onnx_raw_bytes": 12531894,
+  "onnx_raw_sha256": "520a629784b50c280cefa931f5e5c604fc0595bc5016a545e5d57d9e2f6ecfe6",
+  "onnx_gz_bytes": 8702171,
+  "id2label": {
+    "0": "O",
+    "1": "B-PER",
+    "2": "I-PER",
+    "3": "B-ORG",
+    "4": "I-ORG",
+    "5": "B-LOC",
+    "6": "I-LOC",
+    "7": "B-MISC",
+    "8": "I-MISC"
+  }
+}
