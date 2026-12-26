@@ -2,15 +2,18 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:go_router/go_router.dart';
 
+import '../common/app_toast.dart';
 import '../common/full_screen_image_viewer.dart';
 import '../../../data/services/processing_service.dart';
 import '../../../data/services/ble/character_sanitizer.dart';
 import '../../../domain/models/message.dart';
 import '../../../domain/models/document_parse_info.dart';
+import '../../../providers/providers.dart';
 import '../../pages/chat/typing_send_sheet.dart';
 import 'ocr_text_details_dialog.dart';
 
@@ -62,24 +65,45 @@ class MessageBubble extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final isUser = message.sender == MessageSender.user;
     final isRecord = message.type == MessageType.generatedRecord;
+    final aiFeedback =
+        isRecord ? (message.recordMeta?.aiFeedback?.trim() ?? '') : '';
+
+    final bubble = Container(
+      margin: EdgeInsets.only(bottom: aiFeedback.isNotEmpty ? 6 : 8),
+      constraints: BoxConstraints(
+        maxWidth: isRecord
+            ? MediaQuery.of(context).size.width * 0.85
+            : MediaQuery.of(context).size.width * 0.78,
+      ),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: isUser
+            ? Theme.of(context).colorScheme.primaryContainer
+            : Theme.of(context).colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: _buildContent(context),
+    );
+
+    if (aiFeedback.isEmpty) {
+      return Align(
+        alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+        child: bubble,
+      );
+    }
 
     return Align(
-      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 8),
-        constraints: BoxConstraints(
-          maxWidth: isRecord
-              ? MediaQuery.of(context).size.width * 0.85
-              : MediaQuery.of(context).size.width * 0.78,
-        ),
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: isUser
-              ? Theme.of(context).colorScheme.primaryContainer
-              : Theme.of(context).colorScheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: _buildContent(context),
+      alignment: Alignment.centerLeft,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          bubble,
+          _AiFeedbackBubble(
+            message: message,
+            feedback: aiFeedback,
+          ),
+        ],
       ),
     );
   }
@@ -1096,6 +1120,143 @@ class _RecordBubbleState extends ConsumerState<_RecordBubble> {
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _AiFeedbackBubble extends ConsumerStatefulWidget {
+  final Message message;
+  final String feedback;
+
+  const _AiFeedbackBubble({
+    required this.message,
+    required this.feedback,
+  });
+
+  @override
+  ConsumerState<_AiFeedbackBubble> createState() => _AiFeedbackBubbleState();
+}
+
+class _AiFeedbackBubbleState extends ConsumerState<_AiFeedbackBubble> {
+  bool _expanded = false;
+
+  bool get _isLong =>
+      widget.feedback.length > 160 ||
+      '\n'.allMatches(widget.feedback).length >= 5;
+
+  void _showActions() {
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.copy_outlined),
+              title: const Text('复制附言'),
+              onTap: () async {
+                Navigator.pop(ctx);
+                await Clipboard.setData(ClipboardData(text: widget.feedback));
+                if (mounted) {
+                  showAppToast(context, '已复制附言');
+                }
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline, color: Colors.red),
+              title: const Text('删除此附言', style: TextStyle(color: Colors.red)),
+              onTap: () async {
+                Navigator.pop(ctx);
+                await ref
+                    .read(messageRepositoryProvider)
+                    .clearRecordAiFeedback(widget.message.id);
+                ref.invalidate(messagesProvider(widget.message.patientId));
+                if (mounted) {
+                  showAppToast(context, '已删除此附言');
+                }
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onLongPress: _showActions,
+      onTap: _isLong ? () => setState(() => _expanded = !_expanded) : null,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 8),
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.of(context).size.width * 0.78,
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: cs.secondaryContainer.withValues(alpha: 0.45),
+          borderRadius: const BorderRadius.only(
+            topLeft: Radius.circular(4),
+            topRight: Radius.circular(14),
+            bottomLeft: Radius.circular(14),
+            bottomRight: Radius.circular(14),
+          ),
+          border: Border.all(
+            color: cs.outlineVariant.withValues(alpha: 0.45),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.chat_bubble_outline_rounded,
+                  size: 13,
+                  color: cs.onSurfaceVariant,
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  'AI 附言',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 5),
+            Text(
+              widget.feedback,
+              maxLines: _isLong && !_expanded ? 5 : null,
+              overflow:
+                  _isLong && !_expanded ? TextOverflow.ellipsis : null,
+              style: TextStyle(
+                fontSize: 13,
+                height: 1.45,
+                color: cs.onSurface,
+              ),
+            ),
+            if (_isLong) ...[
+              const SizedBox(height: 4),
+              Text(
+                _expanded ? '收起' : '展开全部',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w500,
+                  color: cs.primary,
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }

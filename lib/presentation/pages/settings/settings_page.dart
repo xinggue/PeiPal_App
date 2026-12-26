@@ -55,6 +55,13 @@ class SettingsPage extends ConsumerWidget {
               ),
               const Divider(height: 1),
               ListTile(
+                leading: const Icon(Icons.forum_outlined),
+                title: const Text('会话设置', style: settingsTileTitleStyle),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => context.push('/settings/session'),
+              ),
+              const Divider(height: 1),
+              ListTile(
                 leading: const Icon(Icons.playlist_add_check_rounded),
                 title: const Text('文书快捷生成管理', style: settingsTileTitleStyle),
                 subtitle: Consumer(

@@ -67,6 +67,7 @@ class _RecordReviewPageState extends ConsumerState<RecordReviewPage> {
   bool _isSaving = false;
   bool _isCorruptedJson = false;
   bool _isDirty = false;
+  bool _aiFeedbackExpanded = true;
   Map<String, String> _baselineValues = {};
   Timer? _debounceTimer;
 
@@ -433,6 +434,7 @@ class _RecordReviewPageState extends ConsumerState<RecordReviewPage> {
 
     await ref.read(llmPromptConfigProvider.notifier).ready;
     await ref.read(privacyRedactionConfigProvider.notifier).ready;
+    await ref.read(aiFeedbackEnabledProvider.notifier).ready;
     if (!mounted) return;
 
     final catalogList = await ref.read(catalogsProvider.future);
@@ -450,6 +452,7 @@ class _RecordReviewPageState extends ConsumerState<RecordReviewPage> {
           allMaterials: _message?.recordMeta?.allMaterials ?? true,
           extraInstructions: extraInstructions,
           privacyConfig: ref.read(privacyRedactionConfigProvider),
+          aiFeedbackEnabled: ref.read(aiFeedbackEnabledProvider),
         );
 
     final newMsgId = await Navigator.push<String?>(
@@ -616,6 +619,111 @@ class _RecordReviewPageState extends ConsumerState<RecordReviewPage> {
     context.push('/templates/${tmpl.id}/content/new?fromRecord=${msg.id}');
   }
 
+  Future<void> _clearAiFeedback() async {
+    final msg = _message;
+    if (msg == null) return;
+    final updated =
+        await ref.read(messageRepositoryProvider).clearRecordAiFeedback(msg.id);
+    if (!mounted) return;
+    if (updated != null) {
+      setState(() => _message = updated);
+    }
+    ref.invalidate(messagesProvider(widget.patientId));
+    showAppToast(context, '已删除此附言');
+  }
+
+  Widget _buildAiFeedbackBanner(String feedback) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(
+        color: cs.secondaryContainer.withValues(alpha: 0.4),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: () =>
+                setState(() => _aiFeedbackExpanded = !_aiFeedbackExpanded),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.chat_bubble_outline_rounded,
+                    size: 15,
+                    color: cs.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    'AI 附言',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    tooltip: '复制附言',
+                    icon: Icon(
+                      Icons.copy_outlined,
+                      size: 15,
+                      color: cs.onSurfaceVariant,
+                    ),
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(),
+                    padding: const EdgeInsets.all(4),
+                    onPressed: () async {
+                      await Clipboard.setData(ClipboardData(text: feedback));
+                      if (mounted) showAppToast(context, '已复制附言');
+                    },
+                  ),
+                  const SizedBox(width: 4),
+                  IconButton(
+                    tooltip: '删除附言',
+                    icon: Icon(
+                      Icons.close_rounded,
+                      size: 16,
+                      color: cs.onSurfaceVariant,
+                    ),
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(),
+                    padding: const EdgeInsets.all(4),
+                    onPressed: _clearAiFeedback,
+                  ),
+                  const SizedBox(width: 2),
+                  Icon(
+                    _aiFeedbackExpanded
+                        ? Icons.expand_less
+                        : Icons.expand_more,
+                    size: 18,
+                    color: cs.onSurfaceVariant,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_aiFeedbackExpanded)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+              child: SelectableText(
+                feedback,
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.45,
+                  color: cs.onSurface,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildTemplateProvenanceBar(bool isAiRestricted) {
     final tmpl = _template;
     if (_isTemplateMissing || tmpl == null) return const SizedBox.shrink();
@@ -775,6 +883,8 @@ class _RecordReviewPageState extends ConsumerState<RecordReviewPage> {
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 80),
         children: [
           _buildTemplateProvenanceBar(isAiRestricted),
+          if ((_message?.recordMeta?.aiFeedback?.trim() ?? '').isNotEmpty)
+            _buildAiFeedbackBanner(_message!.recordMeta!.aiFeedback!.trim()),
           if (_isCorruptedJson)
             Container(
               padding: const EdgeInsets.all(12),

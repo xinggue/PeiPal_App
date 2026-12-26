@@ -10,6 +10,23 @@ import '../api/llm_prompt_config.dart';
 import '../privacy/local_ner_engine.dart';
 import '../privacy/privacy_redactor.dart';
 import '../processing_service.dart';
+import 'output_schema_builder.dart';
+
+class _TimelineEntry {
+  final DateTime timestamp;
+  final int orderRank;
+  final bool isAiFeedback;
+  final String label;
+  final String rawText;
+
+  const _TimelineEntry({
+    required this.timestamp,
+    required this.orderRank,
+    required this.isAiFeedback,
+    required this.label,
+    required this.rawText,
+  });
+}
 
 class CompiledBatchPrompt {
   final String systemPrompt;
@@ -35,6 +52,10 @@ class StagePromptCompiler {
       final json = m.recordJson;
       if (json != null && json.trim().isNotEmpty) {
         texts.add(json);
+      }
+      final feedback = m.recordMeta?.aiFeedback?.trim() ?? '';
+      if (feedback.isNotEmpty) {
+        texts.add(feedback);
       }
     }
     for (final m in plan.rawChatStream) {
@@ -107,6 +128,79 @@ class StagePromptCompiler {
     );
   }
 
+  static List<_TimelineEntry> _collectTimelineEntries(GenerationPlan plan) {
+    final entries = <_TimelineEntry>[];
+
+    for (final m in plan.rawChatStream) {
+      final senderLabel =
+          m.sender == MessageSender.user ? '用户消息' : '系统消息';
+
+      final textContent = m.content?.trim() ?? '';
+      // 识别失败的占位文本不是素材，直接丢弃
+      final asrContent = ProcessingService.isFailureText(m.transcribedText)
+          ? ''
+          : (m.transcribedText?.trim() ?? '');
+      final ocrContent = m.type == MessageType.document
+          ? m.usableDocumentText
+          : ProcessingService.isFailureText(m.extractedText)
+              ? ''
+              : (m.extractedText?.trim() ?? '');
+
+      if (ocrContent.isNotEmpty) {
+        final typeLabel = m.type == MessageType.document ? '文档提取' : '图片OCR';
+        entries.add(_TimelineEntry(
+          timestamp: m.createdAt,
+          orderRank: 0,
+          isAiFeedback: false,
+          label: '[用户消息][$typeLabel]',
+          rawText: ocrContent,
+        ));
+      } else if (asrContent.isNotEmpty) {
+        entries.add(_TimelineEntry(
+          timestamp: m.createdAt,
+          orderRank: 0,
+          isAiFeedback: false,
+          label: '[用户消息][语音转写]',
+          rawText: asrContent,
+        ));
+      } else if (textContent.isNotEmpty && m.type != MessageType.document) {
+        entries.add(_TimelineEntry(
+          timestamp: m.createdAt,
+          orderRank: 0,
+          isAiFeedback: false,
+          label: '[$senderLabel][文字]',
+          rawText: textContent,
+        ));
+      }
+    }
+
+    // 将历史文书附带的 AI 附言按时间线混排进聊天流，方便大模型自然承接用户的后续回复。
+    // 在「仅增量素材」模式下，仅带入紧邻新素材前的最后一份历史文书附言。
+    final feedbackSourceRecords = plan.allMaterials
+        ? plan.historicalRecords
+        : (plan.historicalRecords.isNotEmpty
+            ? [plan.historicalRecords.last]
+            : const <Message>[]);
+
+    for (final m in feedbackSourceRecords) {
+      final feedback = m.recordMeta?.aiFeedback?.trim() ?? '';
+      if (feedback.isEmpty) continue;
+      entries.add(_TimelineEntry(
+        timestamp: m.createdAt,
+        orderRank: 1,
+        isAiFeedback: true,
+        label: '[AI助手附言]',
+        rawText: feedback,
+      ));
+    }
+
+    entries.sort((a, b) {
+      final t = a.timestamp.compareTo(b.timestamp);
+      return t != 0 ? t : a.orderRank.compareTo(b.orderRank);
+    });
+    return entries;
+  }
+
   /// Compiles system and user prompts for an execution batch.
   ///
   /// 顺序按“越静态越靠前、越动态越靠后”编排，最大化多阶段与重复生成时的前缀缓存命中率：
@@ -116,6 +210,7 @@ class StagePromptCompiler {
     required GenerationPlan plan,
     required List<TemplateSlot> batchSlots,
     required Map<String, String> accumulatedOutputs,
+    List<String> priorStageFeedbacks = const [],
     String? batchPrompt, // node or group custom prompt
     String? batchTitle,
     DateTime? refTime,
@@ -125,6 +220,9 @@ class StagePromptCompiler {
     final systemBuffer = StringBuffer();
     final stageTaskBuffer = StringBuffer();
     final userBuffer = StringBuffer();
+    final timelineEntries = _collectTimelineEntries(plan);
+    final hasHistoricalAiFeedback =
+        timelineEntries.any((e) => e.isAiFeedback);
 
     // 1. Compile individual modular blocks content
     // Global guidance
@@ -268,6 +366,24 @@ class StagePromptCompiler {
       }
     }
 
+    if (hasHistoricalAiFeedback) {
+      systemBuffer.writeln(
+        '【历史消息角色说明】：\n'
+        '聊天流中标注为「[AI助手附言]」的内容，是你此前生成文书时留给上级的核对提醒或疑问，不代表客观事实；'
+        '若后续时间更晚的「[用户消息]」对此作出回应、确认或纠正，一律以用户最新消息为准，已解决的问题勿再重复提醒。\n',
+      );
+    }
+
+    if (plan.aiFeedbackEnabled) {
+      systemBuffer.writeln(
+        '【AI 附言字段 (${OutputSchemaBuilder.aiFeedbackKey})】：\n'
+        '输出 JSON 除本阶段目标字段外，额外包含保留键 "${OutputSchemaBuilder.aiFeedbackKey}"（字符串，不写入正式文书正文）：\n'
+        '1. 仅在确实发现重要情况时填写：如素材前后矛盾、关键信息缺失、OCR/ASR 疑似错漏、生成时的关键取舍或值得上级核对的专业提醒。用简明、自然的同事口吻写出（1~3 条短句即可）。\n'
+        '2. 一切正常、无重要发现时必须直接输出空字符串 ""；严禁写寒暄、客套话（如“已为您生成完毕”“请查收”）或复述已填正文。\n'
+        '3. 若下方已提供「前置阶段已记录给上级的附言」，切勿重复相同提醒，仅补充本阶段新发现的要点；无新发现则输出 ""。\n',
+      );
+    }
+
     // ---------------- User Prompt (静态/共享素材在前 → 动态/阶段任务在后) ----------------
 
     // 1. Session Baseline Profile (会话内不变)
@@ -300,41 +416,16 @@ class StagePromptCompiler {
       }
     }
 
-    // 3. Chat & Materials Stream (聊天记录、语音识别、图片OCR材料：体量最大且跨阶段不变)
+    // 3. Chat & Materials Stream (聊天记录、语音识别、图片OCR材料及历史AI附言：按时间线混排)
     userBuffer.writeln('\n【本次聊天记录与材料】：');
-    if (plan.rawChatStream.isEmpty) {
+    if (timelineEntries.isEmpty) {
       userBuffer.writeln('(暂无其他聊天记录，请根据上方基础信息与历史文书规范生成)');
     } else {
-      for (final m in plan.rawChatStream) {
-        final timeStr = _dateFormat.format(m.createdAt);
-        final senderLabel =
-            m.sender == MessageSender.user ? '用户消息' : '系统消息';
-
-        final textContent = m.content?.trim() ?? '';
-        // 识别失败的占位文本不是素材，直接丢弃
-        final asrContent = ProcessingService.isFailureText(m.transcribedText)
-            ? ''
-            : (m.transcribedText?.trim() ?? '');
-        final ocrContent = m.type == MessageType.document
-            ? m.usableDocumentText
-            : ProcessingService.isFailureText(m.extractedText)
-                ? ''
-                : (m.extractedText?.trim() ?? '');
-
-        if (ocrContent.isNotEmpty) {
-          final typeLabel = m.type == MessageType.document ? '文档提取' : '图片OCR';
-          userBuffer.writeln(
-            '[$timeStr] [用户消息][$typeLabel] ${redaction.redact(ocrContent)}',
-          );
-        } else if (asrContent.isNotEmpty) {
-          userBuffer.writeln(
-            '[$timeStr] [用户消息][语音转写] ${redaction.redact(asrContent)}',
-          );
-        } else if (textContent.isNotEmpty && m.type != MessageType.document) {
-          userBuffer.writeln(
-            '[$timeStr] [$senderLabel][文字] ${redaction.redact(textContent)}',
-          );
-        }
+      for (final entry in timelineEntries) {
+        final timeStr = _dateFormat.format(entry.timestamp);
+        userBuffer.writeln(
+          '[$timeStr] ${entry.label} ${redaction.redact(entry.rawText)}',
+        );
       }
     }
 
@@ -365,6 +456,14 @@ class StagePromptCompiler {
       userBuffer.writeln('\n【前置阶段已生成的文书字段 (当前阶段须以此为事实根据)】：');
       for (final e in accumulatedOutputs.entries) {
         userBuffer.writeln('${e.key}: ${e.value}');
+      }
+    }
+
+    // 6b. Accumulated Prior Stage AI Feedbacks (前置阶段已记录的附言，单调追加以防重复提醒)
+    if (plan.aiFeedbackEnabled && priorStageFeedbacks.isNotEmpty) {
+      userBuffer.writeln('\n【前置阶段已记录给上级的附言（勿重复，仅补充本阶段新发现）】：');
+      for (var i = 0; i < priorStageFeedbacks.length; i++) {
+        userBuffer.writeln('${i + 1}. ${priorStageFeedbacks[i]}');
       }
     }
 
@@ -455,7 +554,11 @@ class StagePromptCompiler {
       redactionSession: redactionSession,
     );
 
-    final exampleKeys = effectiveSlotList.take(3).map((s) => '  "${s.key}": "..."').join(',\n');
+    final exampleLines = [
+      ...effectiveSlotList.take(3).map((s) => '  "${s.key}": "..."'),
+      if (plan.aiFeedbackEnabled)
+        '  "${OutputSchemaBuilder.aiFeedbackKey}": ""',
+    ].join(',\n');
 
     return '''
 ===== 系统要求与字段规范 =====
@@ -470,7 +573,7 @@ ${compiled.userPrompt.trim()}
 格式示例：
 ```json
 {
-$exampleKeys
+$exampleLines
 }
 ```'''.trim();
   }

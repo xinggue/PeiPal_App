@@ -260,6 +260,25 @@ class MessageRepository {
     return updated;
   }
 
+  /// 清除单份已生成文书附带的 AI 附言（不影响文书正文）。
+  Future<Message?> clearRecordAiFeedback(String messageId) async {
+    final existing = await getById(messageId);
+    if (existing == null || existing.type != MessageType.generatedRecord) {
+      return null;
+    }
+    final baseMeta = existing.recordMeta;
+    if (baseMeta == null ||
+        baseMeta.aiFeedback == null ||
+        baseMeta.aiFeedback!.trim().isEmpty) {
+      return existing;
+    }
+    final updated = existing.copyWith(
+      recordMeta: baseMeta.copyWith(clearAiFeedback: true),
+    );
+    await update(updated);
+    return updated;
+  }
+
   Future<void> delete(String id) async {
     final db = await DatabaseHelper.database;
     await db.delete('messages', where: 'id = ?', whereArgs: [id]);

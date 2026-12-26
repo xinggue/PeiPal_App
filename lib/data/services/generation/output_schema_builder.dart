@@ -4,9 +4,14 @@ import '../../../domain/models/template.dart';
 ///
 /// 供 OpenAI 兼容后端的 `response_format: {"type": "json_schema", "json_schema": ...}` 使用。
 class OutputSchemaBuilder {
+  /// 系统保留键：用于在生成文书的 JSON 中携带 AI 给用户的可选附言/核对提醒。
+  /// 不属于模板槽位，不会写入文书正文或参与键盘输出。
+  static const String aiFeedbackKey = '_ai_feedback';
+
   static Map<String, dynamic> build({
     required String stageTitle,
     required List<TemplateSlot> slots,
+    bool includeAiFeedback = false,
   }) {
     final properties = <String, dynamic>{};
     final requiredKeys = <String>[];
@@ -36,6 +41,15 @@ class OutputSchemaBuilder {
           'description': desc,
         };
       }
+    }
+
+    if (includeAiFeedback && !properties.containsKey(aiFeedbackKey)) {
+      requiredKeys.add(aiFeedbackKey);
+      properties[aiFeedbackKey] = {
+        'type': 'string',
+        'description':
+            '给用户的简短附言或核对提醒（仅在发现素材矛盾、关键信息缺失、识别存疑、重要取舍或专业提醒时填写；无重要发现输出空字符串 ""，严禁客套话）',
+      };
     }
 
     return {

@@ -325,6 +325,25 @@ class PipelineExecutor {
     return dryRun(plan, redactionSession: session);
   }
 
+  static String? _mergeFeedbacks(
+    List<String> rawItems, {
+    required PrivacyRedactionSession redactionSession,
+    required bool shouldRestore,
+  }) {
+    final cleaned = <String>[];
+    for (final item in rawItems) {
+      final restored =
+          shouldRestore ? redactionSession.restoreText(item) : item;
+      final normalized = OutputSanitizer.normalizeAiFeedback(restored);
+      if (normalized != null && !cleaned.contains(normalized)) {
+        cleaned.add(normalized);
+      }
+    }
+    if (cleaned.isEmpty) return null;
+    if (cleaned.length == 1) return cleaned.first;
+    return cleaned.join('\n');
+  }
+
   /// 顺序执行管线生成。
   ///
   /// 支持：
@@ -353,12 +372,16 @@ class PipelineExecutor {
     );
 
     final accumulatedOutputs = <String, String>{};
+    final accumulatedFeedbacks = <String>[];
     final executedBatchTitles = <String>[];
     final stageLogs = <StageLog>[];
+    final shouldRestoreOutput =
+        plan.privacyConfig.isEnabled && plan.privacyConfig.restoreOutput;
 
     int startStageIndex = 0;
     if (resumeFrom != null && resumeFrom.completedStages > 0) {
       accumulatedOutputs.addAll(resumeFrom.fieldValues);
+      accumulatedFeedbacks.addAll(resumeFrom.stageFeedbacks);
       executedBatchTitles.addAll(resumeFrom.executedBatches);
       // 仅继承已成功阶段的日志，未成功的阶段将在本次重试中重新记录
       stageLogs.addAll(resumeFrom.stageLogs.take(resumeFrom.completedStages));
@@ -376,6 +399,12 @@ class PipelineExecutor {
           executedBatches: executedBatchTitles,
           completedStages: i,
           totalStages: totalStages,
+          aiFeedback: _mergeFeedbacks(
+            accumulatedFeedbacks,
+            redactionSession: redactionSession,
+            shouldRestore: shouldRestoreOutput,
+          ),
+          stageFeedbacks: List<String>.from(accumulatedFeedbacks),
         );
       }
 
@@ -394,6 +423,7 @@ class PipelineExecutor {
         plan: plan,
         batchSlots: batch.slots,
         accumulatedOutputs: accumulatedOutputs,
+        priorStageFeedbacks: accumulatedFeedbacks,
         batchPrompt: batch.customPrompt,
         batchTitle: batch.title,
         refTime: runTime,
@@ -403,9 +433,11 @@ class PipelineExecutor {
       final jsonSchema = OutputSchemaBuilder.build(
         stageTitle: batch.title,
         slots: batch.slots,
+        includeAiFeedback: plan.aiFeedbackEnabled,
       );
 
       Map<String, String>? batchResult;
+      String? batchFeedback;
       String? lastRawResponse;
       String? stageError;
       int attempt = 0;
@@ -442,10 +474,13 @@ class PipelineExecutor {
           );
           lastRawResponse = raw;
 
-          batchResult = OutputSanitizer.sanitize(
+          final sanitized = OutputSanitizer.sanitizeWithFeedback(
             rawResponse: raw,
             batchSlots: batch.slots,
+            extractAiFeedback: plan.aiFeedbackEnabled,
           );
+          batchResult = sanitized.fieldValues;
+          batchFeedback = sanitized.aiFeedback;
           break; // 清洗成功！
         } on FormatException catch (e) {
           formatErrorCount++;
@@ -570,10 +605,22 @@ class PipelineExecutor {
           executedBatches: executedBatchTitles,
           completedStages: i,
           totalStages: totalStages,
+          aiFeedback: _mergeFeedbacks(
+            accumulatedFeedbacks,
+            redactionSession: redactionSession,
+            shouldRestore: shouldRestoreOutput,
+          ),
+          stageFeedbacks: List<String>.from(accumulatedFeedbacks),
         );
       }
 
       accumulatedOutputs.addAll(batchResult);
+      if (plan.aiFeedbackEnabled &&
+          batchFeedback != null &&
+          batchFeedback.isNotEmpty &&
+          !accumulatedFeedbacks.contains(batchFeedback)) {
+        accumulatedFeedbacks.add(batchFeedback);
+      }
       executedBatchTitles.add(batch.title);
 
       onEvent?.call(StageProgressEvent(
@@ -592,10 +639,14 @@ class PipelineExecutor {
     );
 
     // 全部阶段完成后再按需还原脱敏占位符，确保中间阶段绝不将真实隐私回传云端。
-    final finalFieldValues = (plan.privacyConfig.isEnabled &&
-            plan.privacyConfig.restoreOutput)
+    final finalFieldValues = shouldRestoreOutput
         ? redactionSession.restoreMap(accumulatedOutputs)
         : accumulatedOutputs;
+    final finalAiFeedback = _mergeFeedbacks(
+      accumulatedFeedbacks,
+      redactionSession: redactionSession,
+      shouldRestore: shouldRestoreOutput,
+    );
 
     // 校验全部字段，记录告警（如选项不符、必填为空）
     final issues = RecordValidator.validateAll(
@@ -612,6 +663,8 @@ class PipelineExecutor {
       completedStages: totalStages,
       totalStages: totalStages,
       duration: stopwatch.elapsed,
+      aiFeedback: finalAiFeedback,
+      stageFeedbacks: List<String>.from(accumulatedFeedbacks),
     );
   }
 }

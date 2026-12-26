@@ -303,6 +303,7 @@ class _TemplateDryRunSheetState extends ConsumerState<TemplateDryRunSheet> {
         promptConfig: ref.read(llmPromptConfigProvider),
         allMaterials: true,
         privacyConfig: ref.read(privacyRedactionConfigProvider),
+        aiFeedbackEnabled: false,
       );
 
       final result = await engine.executePlan(

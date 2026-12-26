@@ -98,6 +98,12 @@ class GenerationResult {
   final String? errorMessage;
   final Duration duration;
 
+  /// 全部阶段汇总且已完成脱敏还原的 AI 附言（为空时不在界面显示附言气泡）。
+  final String? aiFeedback;
+
+  /// 各阶段尚未脱敏还原的原始非空附言列表，供断点续跑继续传递上下文。
+  final List<String> stageFeedbacks;
+
   const GenerationResult({
     required this.isSuccess,
     this.fieldValues = const {},
@@ -108,6 +114,8 @@ class GenerationResult {
     this.totalStages = 0,
     this.errorMessage,
     this.duration = Duration.zero,
+    this.aiFeedback,
+    this.stageFeedbacks = const [],
   });
 
   bool get isPartial => !isSuccess && fieldValues.isNotEmpty;
@@ -120,6 +128,8 @@ class GenerationResult {
     List<String> executedBatches = const [],
     int completedStages = 0,
     int totalStages = 0,
+    String? aiFeedback,
+    List<String> stageFeedbacks = const [],
   }) =>
       GenerationResult(
         isSuccess: false,
@@ -130,5 +140,7 @@ class GenerationResult {
         executedBatches: executedBatches,
         completedStages: completedStages,
         totalStages: totalStages,
+        aiFeedback: aiFeedback,
+        stageFeedbacks: stageFeedbacks,
       );
 }

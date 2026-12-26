@@ -827,6 +827,43 @@ class AppFontScaleNotifier extends StateNotifier<double> {
   }
 }
 
+// ---- 会话设置：AI 生成附言开关（默认开启） ----
+
+const String kAiFeedbackEnabledSettingKey = 'ai_feedback_enabled';
+
+final aiFeedbackEnabledProvider =
+    StateNotifierProvider<AiFeedbackEnabledNotifier, bool>((ref) {
+  return AiFeedbackEnabledNotifier(ref.read(settingsRepositoryProvider));
+});
+
+class AiFeedbackEnabledNotifier extends StateNotifier<bool> {
+  final SettingsRepository _repo;
+
+  late final Future<void> ready;
+
+  AiFeedbackEnabledNotifier(this._repo) : super(true) {
+    ready = _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final raw = await _repo.get(kAiFeedbackEnabledSettingKey);
+      if (raw == null) {
+        state = true;
+      } else {
+        state = raw == 'true';
+      }
+    } catch (_) {
+      // keep default on read error
+    }
+  }
+
+  Future<void> toggle(bool enabled) async {
+    state = enabled;
+    await _repo.set(kAiFeedbackEnabledSettingKey, enabled ? 'true' : 'false');
+  }
+}
+
 // ---- 全局常驻键盘悬浮窗开关 (默认开启) ----
 
 final floatingOverlayEnabledProvider =

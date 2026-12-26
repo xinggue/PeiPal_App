@@ -142,6 +142,9 @@ class MockMessageRepo implements MessageRepository {
       null;
 
   @override
+  Future<Message?> clearRecordAiFeedback(String messageId) async => null;
+
+  @override
   Future<void> update(Message message) async {
     final idx = _list.indexWhere((m) => m.id == message.id);
     if (idx != -1) _list[idx] = message;

@@ -35,6 +35,9 @@ class RecordMeta {
   /// 收藏时间。
   final DateTime? starredAt;
 
+  /// 本次生成时 AI 附带给用户的核对提醒或建议（为空时不展示附言气泡）。
+  final String? aiFeedback;
+
   const RecordMeta({
     this.templateName,
     this.templateVersion,
@@ -52,6 +55,7 @@ class RecordMeta {
     this.isStarred = false,
     this.starNote,
     this.starredAt,
+    this.aiFeedback,
   });
 
   Map<String, dynamic> toJson() => {
@@ -74,6 +78,8 @@ class RecordMeta {
         if (starNote != null && starNote!.trim().isNotEmpty)
           'star_note': starNote!.trim(),
         if (starredAt != null) 'starred_at': starredAt!.toIso8601String(),
+        if (aiFeedback != null && aiFeedback!.trim().isNotEmpty)
+          'ai_feedback': aiFeedback!.trim(),
       };
 
   factory RecordMeta.fromJson(Map<String, dynamic> j) => RecordMeta(
@@ -111,6 +117,9 @@ class RecordMeta {
         starredAt: j['starred_at'] != null
             ? DateTime.tryParse(j['starred_at'].toString())
             : null,
+        aiFeedback: (j['ai_feedback'] as String?)?.trim().isEmpty == true
+            ? null
+            : (j['ai_feedback'] as String?)?.trim(),
       );
 
   RecordMeta copyWith({
@@ -132,6 +141,8 @@ class RecordMeta {
     bool clearStarNote = false,
     DateTime? starredAt,
     bool clearStarredAt = false,
+    String? aiFeedback,
+    bool clearAiFeedback = false,
   }) {
     return RecordMeta(
       templateName: templateName ?? this.templateName,
@@ -150,6 +161,7 @@ class RecordMeta {
       isStarred: isStarred ?? this.isStarred,
       starNote: clearStarNote ? null : (starNote ?? this.starNote),
       starredAt: clearStarredAt ? null : (starredAt ?? this.starredAt),
+      aiFeedback: clearAiFeedback ? null : (aiFeedback ?? this.aiFeedback),
     );
   }
 

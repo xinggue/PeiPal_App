@@ -39,6 +39,7 @@ import '../presentation/pages/hub/template_hub_page.dart';
 import '../presentation/pages/settings/char_replacement_settings_page.dart';
 import '../presentation/pages/settings/quick_generation_settings_page.dart';
 import '../presentation/pages/settings/notification_settings_page.dart';
+import '../presentation/pages/settings/session_settings_page.dart';
 import '../presentation/pages/settings/humanization_lab_page.dart';
 import '../presentation/pages/settings/about_page.dart';
 import '../presentation/pages/settings/disclaimer_page.dart';
@@ -339,6 +340,11 @@ final routerProvider = Provider<GoRouter>((ref) {
         path: '/settings/display-notifications',
         name: 'display_notification_settings',
         builder: (context, state) => const NotificationSettingsPage(),
+      ),
+      GoRoute(
+        path: '/settings/session',
+        name: 'session_settings',
+        builder: (context, state) => const SessionSettingsPage(),
       ),
       GoRoute(
         path: '/settings/humanization-lab',
