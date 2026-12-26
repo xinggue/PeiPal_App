@@ -189,16 +189,35 @@ void main() {
       );
 
       expect(compiled.systemPrompt, contains('【历史消息角色说明】'));
-      expect(compiled.systemPrompt, contains('【AI 附言字段 (_ai_feedback)】'));
+      expect(compiled.systemPrompt, contains('【AI 留言字段 (_ai_feedback)】'));
       expect(compiled.userPrompt, isNot(contains('张三')));
 
       final idx1 = compiled.userPrompt.indexOf('[2026-12-26 09:58] [用户消息][文字]');
-      final idxAi = compiled.userPrompt.indexOf('[2026-12-26 10:00] [AI助手附言]');
+      final idxAi = compiled.userPrompt.indexOf('[2026-12-26 10:00] [AI留言]');
       final idx2 = compiled.userPrompt.indexOf('[2026-12-26 10:03] [用户消息][文字]');
       expect(idx1, greaterThanOrEqualTo(0));
       expect(idxAi, greaterThan(idx1));
       expect(idx2, greaterThan(idxAi));
-      expect(compiled.userPrompt, contains('[AI助手附言] [姓名1]语音说左肺结节'));
+      expect(compiled.userPrompt, contains('[AI留言] [姓名1]语音说左肺结节'));
+    });
+
+    test('uses custom aiFeedbackPrompt inside system prompt protocol wrapper', () {
+      final plan = GenerationPlan(
+        template: template,
+        patient: patient,
+        rawChatStream: const [],
+        historicalRecords: const [],
+        aiFeedbackEnabled: true,
+        aiFeedbackPrompt: '每次重点提醒药物相互作用与剂量异常。',
+      );
+      final compiled = StagePromptCompiler.compile(
+        plan: plan,
+        batchSlots: const [slotChief],
+        accumulatedOutputs: const {},
+      );
+      expect(compiled.systemPrompt, contains('【AI 留言字段 (_ai_feedback)】'));
+      expect(compiled.systemPrompt, contains('每次重点提醒药物相互作用与剂量异常。'));
+      expect(compiled.systemPrompt, contains('前置阶段已记录的 AI 留言'));
     });
 
     test('incremental mode prepends only the latest record AI feedback before new replies', () {
@@ -244,7 +263,7 @@ void main() {
       );
 
       expect(compiled.userPrompt, isNot(contains('更早以前的旧提醒')));
-      final idxAi = compiled.userPrompt.indexOf('[2026-12-26 10:00] [AI助手附言] 请核对血压用药');
+      final idxAi = compiled.userPrompt.indexOf('[2026-12-26 10:00] [AI留言] 请核对血压用药');
       final idxReply = compiled.userPrompt.indexOf('[2026-12-26 10:05] [用户消息][文字] 吃氨氯地平');
       expect(idxAi, greaterThanOrEqualTo(0));
       expect(idxReply, greaterThan(idxAi));
@@ -333,7 +352,7 @@ void main() {
       expect(api.sentSystemPrompts[1], api.sentSystemPrompts[2]);
 
       // Stage 2 receives Stage 1 feedback (still redacted so no PII leaks mid-pipeline)
-      expect(api.sentUserPrompts[1], contains('【前置阶段已记录给上级的附言'));
+      expect(api.sentUserPrompts[1], contains('【前置阶段已记录的 AI 留言'));
       expect(api.sentUserPrompts[1], contains('[姓名1]语音说左肺，CT写右肺下叶，请核对。'));
       expect(api.sentUserPrompts[1], isNot(contains('张三')));
 
@@ -424,7 +443,7 @@ void main() {
   });
 
   group('UI: SessionSettingsPage & MessageBubble', () {
-    testWidgets('SessionSettingsPage defaults AI 生成附言 ON and persists toggle', (tester) async {
+    testWidgets('SessionSettingsPage defaults toggle ON and supports editing/resetting prompt', (tester) async {
       final repo = MockSettingsRepo();
       final container = ProviderContainer(
         overrides: [settingsRepositoryProvider.overrideWithValue(repo)],
@@ -440,12 +459,33 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('会话设置'), findsOneWidget);
-      expect(find.text('AI 生成附言'), findsOneWidget);
+      expect(find.text('生成后附带 AI 建议与提醒'), findsOneWidget);
+      expect(find.text('AI 留言提示词'), findsOneWidget);
       expect(
         tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
         isTrue,
       );
 
+      // Edit custom prompt
+      await tester.tap(find.text('AI 留言提示词'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '请重点提示临床用药风险');
+      await tester.tap(find.text('保存'));
+      await tester.pumpAndSettle();
+
+      expect(repo.data[kAiFeedbackPromptSettingKey], '请重点提示临床用药风险');
+      expect(find.text('已自定义'), findsOneWidget);
+
+      // Reset to default
+      await tester.tap(find.text('AI 留言提示词'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('恢复默认'));
+      await tester.pumpAndSettle();
+
+      expect(repo.data.containsKey(kAiFeedbackPromptSettingKey), isFalse);
+      expect(find.text('已自定义'), findsNothing);
+
+      // Toggle off
       await tester.tap(find.byType(SwitchListTile));
       await tester.pumpAndSettle();
 
@@ -454,9 +494,13 @@ void main() {
         isFalse,
       );
       expect(repo.data[kAiFeedbackEnabledSettingKey], 'false');
+
+      // Drain AppToast auto-dismiss timer cleanly.
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
     });
 
-    testWidgets('MessageBubble renders AI 附言 bubble only when recordMeta.aiFeedback is non-empty', (tester) async {
+    testWidgets('MessageBubble renders AI 留言 bubble only when recordMeta.aiFeedback is non-empty', (tester) async {
       final withFeedback = Message.generatedRecord(
         patientId: 'p1',
         recordJson: jsonEncode({'主诉': '咳嗽3天'}),
@@ -495,7 +539,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('AI 附言'), findsOneWidget);
+      expect(find.text('AI 留言'), findsOneWidget);
       expect(find.text('材料未提及药物过敏史，建议核对。'), findsOneWidget);
     });
   });

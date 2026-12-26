@@ -100,6 +100,7 @@ class GenerationEngine {
     DateTime? now,
     PrivacyRedactionConfig privacyConfig = PrivacyRedactionConfig.defaults,
     bool aiFeedbackEnabled = true,
+    String? aiFeedbackPrompt,
   }) {
     // 强制按时间正序排序
     final sortedMessages = List<Message>.from(chatMessages)
@@ -163,6 +164,7 @@ class GenerationEngine {
       now: now,
       privacyConfig: privacyConfig,
       aiFeedbackEnabled: aiFeedbackEnabled,
+      aiFeedbackPrompt: aiFeedbackPrompt,
     );
   }
 }

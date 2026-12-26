@@ -318,6 +318,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
     await ref.read(llmPromptConfigProvider.notifier).ready;
     await ref.read(privacyRedactionConfigProvider.notifier).ready;
     await ref.read(aiFeedbackEnabledProvider.notifier).ready;
+    await ref.read(aiFeedbackPromptProvider.notifier).ready;
     if (!mounted) return null;
 
     final catalogList = await ref.read(catalogsProvider.future);
@@ -338,6 +339,7 @@ class _ChatPageState extends ConsumerState<ChatPage> {
       reasoningEffortOverride: wizardResult.reasoningEffort,
       privacyConfig: ref.read(privacyRedactionConfigProvider),
       aiFeedbackEnabled: ref.read(aiFeedbackEnabledProvider),
+      aiFeedbackPrompt: ref.read(aiFeedbackPromptProvider),
     );
 
     return (

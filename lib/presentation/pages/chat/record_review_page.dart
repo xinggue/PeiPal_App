@@ -435,6 +435,7 @@ class _RecordReviewPageState extends ConsumerState<RecordReviewPage> {
     await ref.read(llmPromptConfigProvider.notifier).ready;
     await ref.read(privacyRedactionConfigProvider.notifier).ready;
     await ref.read(aiFeedbackEnabledProvider.notifier).ready;
+    await ref.read(aiFeedbackPromptProvider.notifier).ready;
     if (!mounted) return;
 
     final catalogList = await ref.read(catalogsProvider.future);
@@ -453,6 +454,7 @@ class _RecordReviewPageState extends ConsumerState<RecordReviewPage> {
           extraInstructions: extraInstructions,
           privacyConfig: ref.read(privacyRedactionConfigProvider),
           aiFeedbackEnabled: ref.read(aiFeedbackEnabledProvider),
+          aiFeedbackPrompt: ref.read(aiFeedbackPromptProvider),
         );
 
     final newMsgId = await Navigator.push<String?>(
@@ -629,7 +631,7 @@ class _RecordReviewPageState extends ConsumerState<RecordReviewPage> {
       setState(() => _message = updated);
     }
     ref.invalidate(messagesProvider(widget.patientId));
-    showAppToast(context, '已删除此附言');
+    showAppToast(context, '已删除此留言');
   }
 
   Widget _buildAiFeedbackBanner(String feedback) {
@@ -659,7 +661,7 @@ class _RecordReviewPageState extends ConsumerState<RecordReviewPage> {
                   ),
                   const SizedBox(width: 6),
                   Text(
-                    'AI 附言',
+                    'AI 留言',
                     style: TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w500,
@@ -668,7 +670,7 @@ class _RecordReviewPageState extends ConsumerState<RecordReviewPage> {
                   ),
                   const Spacer(),
                   IconButton(
-                    tooltip: '复制附言',
+                    tooltip: '复制留言',
                     icon: Icon(
                       Icons.copy_outlined,
                       size: 15,
@@ -679,12 +681,12 @@ class _RecordReviewPageState extends ConsumerState<RecordReviewPage> {
                     padding: const EdgeInsets.all(4),
                     onPressed: () async {
                       await Clipboard.setData(ClipboardData(text: feedback));
-                      if (mounted) showAppToast(context, '已复制附言');
+                      if (mounted) showAppToast(context, '已复制留言');
                     },
                   ),
                   const SizedBox(width: 4),
                   IconButton(
-                    tooltip: '删除附言',
+                    tooltip: '删除留言',
                     icon: Icon(
                       Icons.close_rounded,
                       size: 16,

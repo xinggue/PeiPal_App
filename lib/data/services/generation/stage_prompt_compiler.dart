@@ -189,7 +189,7 @@ class StagePromptCompiler {
         timestamp: m.createdAt,
         orderRank: 1,
         isAiFeedback: true,
-        label: '[AI助手附言]',
+        label: '[AI留言]',
         rawText: feedback,
       ));
     }
@@ -369,18 +369,21 @@ class StagePromptCompiler {
     if (hasHistoricalAiFeedback) {
       systemBuffer.writeln(
         '【历史消息角色说明】：\n'
-        '聊天流中标注为「[AI助手附言]」的内容，是你此前生成文书时留给上级的核对提醒或疑问，不代表客观事实；'
+        '聊天流中标注为「[AI留言]」的内容，是你此前生成文书时留给用户的建议或核对提醒，不代表客观事实；'
         '若后续时间更晚的「[用户消息]」对此作出回应、确认或纠正，一律以用户最新消息为准，已解决的问题勿再重复提醒。\n',
       );
     }
 
     if (plan.aiFeedbackEnabled) {
+      final customPrompt = plan.aiFeedbackPrompt?.trim() ?? '';
+      final effectiveFeedbackPrompt = customPrompt.isNotEmpty
+          ? customPrompt
+          : OutputSchemaBuilder.defaultAiFeedbackPrompt;
       systemBuffer.writeln(
-        '【AI 附言字段 (${OutputSchemaBuilder.aiFeedbackKey})】：\n'
+        '【AI 留言字段 (${OutputSchemaBuilder.aiFeedbackKey})】：\n'
         '输出 JSON 除本阶段目标字段外，额外包含保留键 "${OutputSchemaBuilder.aiFeedbackKey}"（字符串，不写入正式文书正文）：\n'
-        '1. 仅在确实发现重要情况时填写：如素材前后矛盾、关键信息缺失、OCR/ASR 疑似错漏、生成时的关键取舍或值得上级核对的专业提醒。用简明、自然的同事口吻写出（1~3 条短句即可）。\n'
-        '2. 一切正常、无重要发现时必须直接输出空字符串 ""；严禁写寒暄、客套话（如“已为您生成完毕”“请查收”）或复述已填正文。\n'
-        '3. 若下方已提供「前置阶段已记录给上级的附言」，切勿重复相同提醒，仅补充本阶段新发现的要点；无新发现则输出 ""。\n',
+        '$effectiveFeedbackPrompt\n'
+        '（多阶段规则：若下方已提供「前置阶段已记录的 AI 留言」，切勿重复相同提醒，仅补充本阶段新发现的要点；无新发现则输出 ""。）\n',
       );
     }
 
@@ -459,9 +462,9 @@ class StagePromptCompiler {
       }
     }
 
-    // 6b. Accumulated Prior Stage AI Feedbacks (前置阶段已记录的附言，单调追加以防重复提醒)
+    // 6b. Accumulated Prior Stage AI Feedbacks (前置阶段已记录的留言，单调追加以防重复提醒)
     if (plan.aiFeedbackEnabled && priorStageFeedbacks.isNotEmpty) {
-      userBuffer.writeln('\n【前置阶段已记录给上级的附言（勿重复，仅补充本阶段新发现）】：');
+      userBuffer.writeln('\n【前置阶段已记录的 AI 留言（勿重复，仅补充本阶段新发现）】：');
       for (var i = 0; i < priorStageFeedbacks.length; i++) {
         userBuffer.writeln('${i + 1}. ${priorStageFeedbacks[i]}');
       }

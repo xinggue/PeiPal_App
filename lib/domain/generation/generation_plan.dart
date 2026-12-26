@@ -49,8 +49,11 @@ class GenerationPlan {
   /// 预编译的会话级脱敏上下文（可选；若已预先通过本地 NER 编译，则跨阶段直接复用以保持前缀缓存一致）
   final PrivacyRedactionSession? redactionSession;
 
-  /// 是否允许 AI 在输出 JSON 中附带 `_ai_feedback` 附言（默认开启）。
+  /// 是否允许 AI 在输出 JSON 中附带 `_ai_feedback` 留言（默认开启）。
   final bool aiFeedbackEnabled;
+
+  /// 用户可自定义的「AI 留言」提示词正文（为空时使用默认指引）。
+  final String? aiFeedbackPrompt;
 
   const GenerationPlan({
     required this.template,
@@ -69,6 +72,7 @@ class GenerationPlan {
     this.privacyConfig = PrivacyRedactionConfig.defaults,
     this.redactionSession,
     this.aiFeedbackEnabled = true,
+    this.aiFeedbackPrompt,
   });
 
   GenerationPlan withRedactionSession(PrivacyRedactionSession session) {
@@ -89,6 +93,7 @@ class GenerationPlan {
       privacyConfig: privacyConfig,
       redactionSession: session,
       aiFeedbackEnabled: aiFeedbackEnabled,
+      aiFeedbackPrompt: aiFeedbackPrompt,
     );
   }
 }

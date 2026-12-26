@@ -1154,18 +1154,18 @@ class _AiFeedbackBubbleState extends ConsumerState<_AiFeedbackBubble> {
           children: [
             ListTile(
               leading: const Icon(Icons.copy_outlined),
-              title: const Text('复制附言'),
+              title: const Text('复制留言'),
               onTap: () async {
                 Navigator.pop(ctx);
                 await Clipboard.setData(ClipboardData(text: widget.feedback));
                 if (mounted) {
-                  showAppToast(context, '已复制附言');
+                  showAppToast(context, '已复制留言');
                 }
               },
             ),
             ListTile(
               leading: const Icon(Icons.delete_outline, color: Colors.red),
-              title: const Text('删除此附言', style: TextStyle(color: Colors.red)),
+              title: const Text('删除此留言', style: TextStyle(color: Colors.red)),
               onTap: () async {
                 Navigator.pop(ctx);
                 await ref
@@ -1173,7 +1173,7 @@ class _AiFeedbackBubbleState extends ConsumerState<_AiFeedbackBubble> {
                     .clearRecordAiFeedback(widget.message.id);
                 ref.invalidate(messagesProvider(widget.message.patientId));
                 if (mounted) {
-                  showAppToast(context, '已删除此附言');
+                  showAppToast(context, '已删除此留言');
                 }
               },
             ),
@@ -1223,7 +1223,7 @@ class _AiFeedbackBubbleState extends ConsumerState<_AiFeedbackBubble> {
                 ),
                 const SizedBox(width: 5),
                 Text(
-                  'AI 附言',
+                  'AI 留言',
                   style: TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w500,

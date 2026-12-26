@@ -29,6 +29,7 @@ import '../data/services/ble/timing_params.dart';
 import '../data/services/ble/typing_done_prefs.dart';
 import '../data/services/task/task_center.dart';
 import '../data/services/processing_service.dart';
+import '../data/services/generation/output_schema_builder.dart';
 import '../data/services/generation_engine.dart';
 import '../data/services/content_template_extractor.dart';
 import '../data/services/structure_field_assistant.dart';
@@ -827,9 +828,10 @@ class AppFontScaleNotifier extends StateNotifier<double> {
   }
 }
 
-// ---- 会话设置：AI 生成附言开关（默认开启） ----
+// ---- 会话设置：生成后附带 AI 建议与提醒（默认开启）及留言提示词 ----
 
 const String kAiFeedbackEnabledSettingKey = 'ai_feedback_enabled';
+const String kAiFeedbackPromptSettingKey = 'ai_feedback_prompt';
 
 final aiFeedbackEnabledProvider =
     StateNotifierProvider<AiFeedbackEnabledNotifier, bool>((ref) {
@@ -861,6 +863,52 @@ class AiFeedbackEnabledNotifier extends StateNotifier<bool> {
   Future<void> toggle(bool enabled) async {
     state = enabled;
     await _repo.set(kAiFeedbackEnabledSettingKey, enabled ? 'true' : 'false');
+  }
+}
+
+final aiFeedbackPromptProvider =
+    StateNotifierProvider<AiFeedbackPromptNotifier, String>((ref) {
+  return AiFeedbackPromptNotifier(ref.read(settingsRepositoryProvider));
+});
+
+class AiFeedbackPromptNotifier extends StateNotifier<String> {
+  final SettingsRepository _repo;
+
+  late final Future<void> ready;
+
+  AiFeedbackPromptNotifier(this._repo)
+      : super(OutputSchemaBuilder.defaultAiFeedbackPrompt) {
+    ready = _load();
+  }
+
+  bool get isCustomized =>
+      state.trim() != OutputSchemaBuilder.defaultAiFeedbackPrompt.trim();
+
+  Future<void> _load() async {
+    try {
+      final raw = await _repo.get(kAiFeedbackPromptSettingKey);
+      if (raw != null && raw.trim().isNotEmpty) {
+        state = raw;
+      }
+    } catch (_) {
+      // keep default on read error
+    }
+  }
+
+  Future<void> save(String prompt) async {
+    final trimmed = prompt.trim();
+    if (trimmed.isEmpty ||
+        trimmed == OutputSchemaBuilder.defaultAiFeedbackPrompt.trim()) {
+      await reset();
+      return;
+    }
+    state = trimmed;
+    await _repo.set(kAiFeedbackPromptSettingKey, trimmed);
+  }
+
+  Future<void> reset() async {
+    state = OutputSchemaBuilder.defaultAiFeedbackPrompt;
+    await _repo.delete(kAiFeedbackPromptSettingKey);
   }
 }
 
