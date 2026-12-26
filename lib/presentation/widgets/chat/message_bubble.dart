@@ -65,45 +65,24 @@ class MessageBubble extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final isUser = message.sender == MessageSender.user;
     final isRecord = message.type == MessageType.generatedRecord;
-    final aiFeedback =
-        isRecord ? (message.recordMeta?.aiFeedback?.trim() ?? '') : '';
-
-    final bubble = Container(
-      margin: EdgeInsets.only(bottom: aiFeedback.isNotEmpty ? 3 : 8),
-      constraints: BoxConstraints(
-        maxWidth: isRecord
-            ? MediaQuery.of(context).size.width * 0.85
-            : MediaQuery.of(context).size.width * 0.78,
-      ),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: isUser
-            ? Theme.of(context).colorScheme.primaryContainer
-            : Theme.of(context).colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: _buildContent(context),
-    );
-
-    if (aiFeedback.isEmpty) {
-      return Align(
-        alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
-        child: bubble,
-      );
-    }
 
     return Align(
-      alignment: Alignment.centerLeft,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          bubble,
-          _AiFeedbackBubble(
-            message: message,
-            feedback: aiFeedback,
-          ),
-        ],
+      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 8),
+        constraints: BoxConstraints(
+          maxWidth: isRecord
+              ? MediaQuery.of(context).size.width * 0.85
+              : MediaQuery.of(context).size.width * 0.78,
+        ),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: isUser
+              ? Theme.of(context).colorScheme.primaryContainer
+              : Theme.of(context).colorScheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: _buildContent(context),
       ),
     );
   }
@@ -954,16 +933,21 @@ class _RecordBubbleState extends ConsumerState<_RecordBubble> {
     final unsupported = CharacterSanitizer.findUnsupportedCharacters(
       fields.values.map((v) => v.toString()).join(),
     );
+    final aiFeedback = widget.message.recordMeta?.aiFeedback?.trim() ?? '';
 
-    return InkWell(
-      borderRadius: BorderRadius.circular(10),
-      onTap: () {
-        context.push(
-            '/patients/${widget.message.patientId}/records/${widget.message.id}/review');
-      },
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: () {
+            context.push(
+                '/patients/${widget.message.patientId}/records/${widget.message.id}/review');
+          },
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
           Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
@@ -1121,24 +1105,40 @@ class _RecordBubbleState extends ConsumerState<_RecordBubble> {
           ),
         ],
       ),
+    ),
+        if (aiFeedback.isNotEmpty) ...[
+          Divider(
+            height: 14,
+            thickness: 0.5,
+            color: Theme.of(context)
+                .colorScheme
+                .outlineVariant
+                .withValues(alpha: 0.5),
+          ),
+          _AiFeedbackFooter(
+            message: widget.message,
+            feedback: aiFeedback,
+          ),
+        ],
+      ],
     );
   }
 }
 
-class _AiFeedbackBubble extends ConsumerStatefulWidget {
+class _AiFeedbackFooter extends ConsumerStatefulWidget {
   final Message message;
   final String feedback;
 
-  const _AiFeedbackBubble({
+  const _AiFeedbackFooter({
     required this.message,
     required this.feedback,
   });
 
   @override
-  ConsumerState<_AiFeedbackBubble> createState() => _AiFeedbackBubbleState();
+  ConsumerState<_AiFeedbackFooter> createState() => _AiFeedbackFooterState();
 }
 
-class _AiFeedbackBubbleState extends ConsumerState<_AiFeedbackBubble> {
+class _AiFeedbackFooterState extends ConsumerState<_AiFeedbackFooter> {
   static const int _collapsedMaxLines = 2;
   bool _expanded = false;
 
@@ -1182,109 +1182,73 @@ class _AiFeedbackBubbleState extends ConsumerState<_AiFeedbackBubble> {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final screenWidth = MediaQuery.of(context).size.width;
-    final subMaxWidth = (screenWidth * 0.74).clamp(180.0, 340.0);
-
-    final baseStyle = TextStyle(
+    final textStyle = TextStyle(
       fontSize: 12,
       height: 1.4,
-      color: cs.onSurfaceVariant,
-    );
-    final labelStyle = baseStyle.copyWith(
-      fontWeight: FontWeight.w500,
-      color: cs.primary.withValues(alpha: 0.85),
+      color: Colors.grey[600],
     );
     final textSpan = TextSpan(
-      style: baseStyle,
+      style: textStyle,
       children: [
-        TextSpan(text: 'AI 留言 · ', style: labelStyle),
+        TextSpan(
+          text: 'AI留言：',
+          style: textStyle.copyWith(fontWeight: FontWeight.w500),
+        ),
         TextSpan(text: widget.feedback),
       ],
     );
 
-    return ConstrainedBox(
-      constraints: BoxConstraints(maxWidth: subMaxWidth),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          // 扣除左右内边距与左侧缩进，精确判定文本是否超出折叠上限（2行）
-          final innerMaxWidth = (constraints.maxWidth - 28).clamp(80.0, 340.0);
-          final painter = TextPainter(
-            text: textSpan,
-            maxLines: _collapsedMaxLines,
-            textDirection: Directionality.of(context),
-            textScaler: MediaQuery.textScalerOf(context),
-          )..layout(maxWidth: innerMaxWidth);
-          final overflows = painter.didExceedMaxLines;
-          final canToggle = overflows || _expanded;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // 预留右侧低调小箭头宽度，精确判定文本是否超出 2 行上限
+        const iconSlotWidth = 20.0;
+        final textMaxWidth =
+            (constraints.maxWidth - iconSlotWidth).clamp(60.0, double.infinity);
+        final painter = TextPainter(
+          text: textSpan,
+          maxLines: _collapsedMaxLines,
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+        )..layout(maxWidth: textMaxWidth);
+        final overflows = painter.didExceedMaxLines;
+        final canToggle = overflows || _expanded;
 
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onLongPress: _showActions,
-            onTap: canToggle
-                ? () => setState(() => _expanded = !_expanded)
-                : null,
-            child: AnimatedSize(
-              duration: const Duration(milliseconds: 180),
-              curve: Curves.easeOutCubic,
-              alignment: Alignment.topLeft,
-              child: Container(
-                margin: const EdgeInsets.only(left: 8, bottom: 8),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                decoration: BoxDecoration(
-                  color: cs.surfaceContainerLow,
-                  borderRadius: const BorderRadius.only(
-                    topLeft: Radius.circular(4),
-                    topRight: Radius.circular(10),
-                    bottomLeft: Radius.circular(10),
-                    bottomRight: Radius.circular(10),
-                  ),
-                  border: Border.all(
-                    color: cs.outlineVariant.withValues(alpha: 0.45),
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onLongPress: _showActions,
+          onTap: canToggle
+              ? () => setState(() => _expanded = !_expanded)
+              : null,
+          child: AnimatedSize(
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topLeft,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Text.rich(
+                    textSpan,
+                    maxLines: _expanded ? null : _collapsedMaxLines,
+                    overflow: _expanded
+                        ? TextOverflow.visible
+                        : TextOverflow.ellipsis,
                   ),
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text.rich(
-                      textSpan,
-                      maxLines: _expanded ? null : _collapsedMaxLines,
-                      overflow: _expanded
-                          ? TextOverflow.visible
-                          : TextOverflow.ellipsis,
+                if (canToggle)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4, top: 1),
+                    child: Icon(
+                      _expanded ? Icons.expand_less : Icons.expand_more,
+                      size: 16,
+                      color: Colors.grey,
                     ),
-                    if (canToggle) ...[
-                      const SizedBox(height: 2),
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            _expanded ? '收起' : '点击展开',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w500,
-                              color: cs.primary,
-                            ),
-                          ),
-                          Icon(
-                            _expanded
-                                ? Icons.expand_less_rounded
-                                : Icons.expand_more_rounded,
-                            size: 14,
-                            color: cs.primary,
-                          ),
-                        ],
-                      ),
-                    ],
-                  ],
-                ),
-              ),
+                  ),
+              ],
             ),
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 }

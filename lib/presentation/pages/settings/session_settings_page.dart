@@ -74,7 +74,7 @@ class SessionSettingsPage extends ConsumerWidget {
                   '生成后附带 AI 建议与提醒',
                   style: settingsTileTitleStyle,
                 ),
-                subtitle: const Text('在文书下方以「AI 留言」副气泡显示'),
+                subtitle: const Text('在文书卡片下方显示「AI留言」'),
                 value: aiFeedbackEnabled,
                 onChanged: (v) =>
                     ref.read(aiFeedbackEnabledProvider.notifier).toggle(v),

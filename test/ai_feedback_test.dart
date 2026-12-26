@@ -543,7 +543,7 @@ void main() {
       await tester.pumpAndSettle();
     });
 
-    testWidgets('MessageBubble renders compact capped AI 留言 sub-bubble that expands on tap', (tester) async {
+    testWidgets('MessageBubble renders understated ASR-style AI留言：footer inside record card with icon-only toggle', (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
@@ -560,6 +560,16 @@ void main() {
           templateName: '门诊病历',
           generatedAt: DateTime(2026, 12, 26, 10, 0),
           aiFeedback: longNote,
+        ),
+      );
+      final withShortFeedback = Message.generatedRecord(
+        patientId: 'p1',
+        recordJson: jsonEncode({'主诉': '咳嗽3天'}),
+        templateId: 't1',
+        recordMeta: RecordMeta(
+          templateName: '门诊病历',
+          generatedAt: DateTime(2026, 12, 26, 10, 0),
+          aiFeedback: '请核对过敏史。',
         ),
       );
       final withoutFeedback = Message.generatedRecord(
@@ -581,6 +591,7 @@ void main() {
                   builder: (context, ref, _) => Column(
                     children: [
                       MessageBubble(message: withLongFeedback, ref: ref),
+                      MessageBubble(message: withShortFeedback, ref: ref),
                       MessageBubble(message: withoutFeedback, ref: ref),
                     ],
                   ),
@@ -592,23 +603,30 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Long note starts collapsed with tap-to-expand indicator
-      expect(find.text('点击展开'), findsOneWidget);
-      expect(find.text('收起'), findsNothing);
-      final collapsedHeight = tester.getSize(find.byType(AnimatedSize)).height;
-
-      // Tap to expand -> grows taller and shows 收起
-      await tester.tap(find.text('点击展开'));
-      await tester.pumpAndSettle();
-      expect(find.text('收起'), findsOneWidget);
+      // Uses AI留言：prefix (no · dot, no 点击展开/收起 text)
+      expect(find.textContaining('AI留言：', findRichText: true), findsNWidgets(2));
+      expect(find.textContaining('AI 留言 ·', findRichText: true), findsNothing);
       expect(find.text('点击展开'), findsNothing);
-      final expandedHeight = tester.getSize(find.byType(AnimatedSize)).height;
+      expect(find.text('收起'), findsNothing);
+
+      // Only the overflowing long note shows the subtle expand_more arrow
+      expect(find.byIcon(Icons.expand_more), findsOneWidget);
+      expect(find.byIcon(Icons.expand_less), findsNothing);
+      final longFooterFinder = find.byType(AnimatedSize).first;
+      final collapsedHeight = tester.getSize(longFooterFinder).height;
+
+      // Tap arrow/footer to expand -> grows taller and flips to expand_less
+      await tester.tap(find.byIcon(Icons.expand_more));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.expand_less), findsOneWidget);
+      expect(find.byIcon(Icons.expand_more), findsNothing);
+      final expandedHeight = tester.getSize(longFooterFinder).height;
       expect(expandedHeight, greaterThan(collapsedHeight));
 
       // Tap to collapse back
-      await tester.tap(find.text('收起'));
+      await tester.tap(find.byIcon(Icons.expand_less));
       await tester.pumpAndSettle();
-      expect(find.text('点击展开'), findsOneWidget);
+      expect(find.byIcon(Icons.expand_more), findsOneWidget);
     });
   });
 
