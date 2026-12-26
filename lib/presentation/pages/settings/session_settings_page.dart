@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../data/services/generation/output_schema_builder.dart';
@@ -30,10 +31,32 @@ class SessionSettingsPage extends ConsumerWidget {
     }
   }
 
+  Future<void> _editAutoArchiveDays(BuildContext context, WidgetRef ref) async {
+    final current = ref.read(sessionAutoArchiveConfigProvider).inactiveDays;
+    final days = await showDialog<int>(
+      context: context,
+      builder: (_) => _AutoArchiveDaysDialog(initialDays: current),
+    );
+    if (days == null) return;
+
+    final archived = await ref
+        .read(sessionAutoArchiveConfigProvider.notifier)
+        .setInactiveDays(days);
+    if (context.mounted) {
+      showAppToast(
+        context,
+        archived > 0
+            ? '已设为 $days 天，并自动归档 $archived 个会话'
+            : '已设为超过 $days 天未活跃自动归档',
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final aiFeedbackEnabled = ref.watch(aiFeedbackEnabledProvider);
     final aiFeedbackPrompt = ref.watch(aiFeedbackPromptProvider);
+    final autoArchive = ref.watch(sessionAutoArchiveConfigProvider);
     final isCustomized = aiFeedbackPrompt.trim() !=
         OutputSchemaBuilder.defaultAiFeedbackPrompt.trim();
 
@@ -51,7 +74,7 @@ class SessionSettingsPage extends ConsumerWidget {
                   '生成后附带 AI 建议与提醒',
                   style: settingsTileTitleStyle,
                 ),
-                subtitle: const Text('在文书下方以「AI 留言」气泡显示'),
+                subtitle: const Text('在文书下方以「AI 留言」副气泡显示'),
                 value: aiFeedbackEnabled,
                 onChanged: (v) =>
                     ref.read(aiFeedbackEnabledProvider.notifier).toggle(v),
@@ -78,6 +101,53 @@ class SessionSettingsPage extends ConsumerWidget {
                 ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => _editPrompt(context, ref),
+              ),
+            ],
+          ),
+          const SettingsGroupLabel('会话管理'),
+          SettingsGroupCard(
+            children: [
+              SwitchListTile(
+                secondary: const Icon(Icons.inventory_2_outlined),
+                title: const Text(
+                  '自动归档不活跃会话',
+                  style: settingsTileTitleStyle,
+                ),
+                subtitle: Text(
+                  autoArchive.enabled
+                      ? '超过 ${autoArchive.inactiveDays} 天未活跃自动归档'
+                      : '已关闭',
+                ),
+                value: autoArchive.enabled,
+                onChanged: (v) async {
+                  final archived = await ref
+                      .read(sessionAutoArchiveConfigProvider.notifier)
+                      .setEnabled(v);
+                  if (v && archived > 0 && context.mounted) {
+                    showAppToast(context, '已自动归档 $archived 个不活跃会话');
+                  }
+                },
+              ),
+              const Divider(height: 1),
+              ListTile(
+                enabled: autoArchive.enabled,
+                leading: const Icon(Icons.schedule_outlined),
+                title: const Text('不活跃时长', style: settingsTileTitleStyle),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    InlineCodePill(
+                      spec: InlineCodeSpec(
+                        '${autoArchive.inactiveDays} 天',
+                        highlighted: autoArchive.enabled,
+                        muted: !autoArchive.enabled,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    const Icon(Icons.chevron_right),
+                  ],
+                ),
+                onTap: () => _editAutoArchiveDays(context, ref),
               ),
             ],
           ),
@@ -157,6 +227,106 @@ class _AiFeedbackPromptDialogState extends State<_AiFeedbackPromptDialog> {
           onPressed: () =>
               Navigator.pop(context, (action: 'save', text: _ctrl.text)),
           child: const Text('保存'),
+        ),
+      ],
+    );
+  }
+}
+
+class _AutoArchiveDaysDialog extends StatefulWidget {
+  final int initialDays;
+
+  const _AutoArchiveDaysDialog({required this.initialDays});
+
+  @override
+  State<_AutoArchiveDaysDialog> createState() => _AutoArchiveDaysDialogState();
+}
+
+class _AutoArchiveDaysDialogState extends State<_AutoArchiveDaysDialog> {
+  static const List<int> _presets = [1, 3, 5, 7, 14, 30];
+  late final TextEditingController _ctrl;
+  late int _selectedDays;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedDays = widget.initialDays;
+    _ctrl = TextEditingController(text: '${widget.initialDays}');
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _selectPreset(int days) {
+    setState(() {
+      _selectedDays = days;
+      _ctrl.text = '$days';
+    });
+  }
+
+  void _submit() {
+    final parsed = int.tryParse(_ctrl.text.trim()) ?? _selectedDays;
+    final clamped = parsed.clamp(
+      SessionAutoArchiveConfig.minInactiveDays,
+      SessionAutoArchiveConfig.maxInactiveDays,
+    );
+    Navigator.pop(context, clamped);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('不活跃自动归档时长'),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final days in _presets)
+                  ChoiceChip(
+                    label: Text('$days 天'),
+                    selected: _selectedDays == days,
+                    onSelected: (_) => _selectPreset(days),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: _ctrl,
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              decoration: const InputDecoration(
+                labelText: '自定义天数（1~365）',
+                suffixText: '天',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+              onChanged: (v) {
+                final parsed = int.tryParse(v.trim());
+                if (parsed != null && mounted) {
+                  setState(() => _selectedDays = parsed);
+                }
+              },
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: _submit,
+          child: const Text('确定'),
         ),
       ],
     );

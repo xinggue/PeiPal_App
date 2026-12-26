@@ -55,6 +55,21 @@ class PatientRepository {
     );
   }
 
+  /// 将超过 [inactiveBefore] 未活跃的进行中会话批量标记为已归档。
+  /// 保留每条会话原有的 `updated_at`（真实最后活跃时间），不覆盖为当前时间。
+  Future<int> archiveInactiveBefore(DateTime inactiveBefore) async {
+    final db = await DatabaseHelper.database;
+    return db.update(
+      'patients',
+      {'status': PatientStatus.discharged.value},
+      where: 'status = ? AND updated_at < ?',
+      whereArgs: [
+        PatientStatus.active.value,
+        inactiveBefore.toIso8601String(),
+      ],
+    );
+  }
+
   Future<void> delete(String id) async {
     final db = await DatabaseHelper.database;
     await db.transaction((txn) async {

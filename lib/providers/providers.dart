@@ -436,7 +436,16 @@ final sessionBackupServiceProvider = Provider<SessionBackupService>((ref) {
 final patientsProvider = StreamProvider<List<Patient>>((ref) async* {
   final sampleService = ref.read(sampleDataServiceProvider);
   await sampleService.ensureSampleData();
+  final autoArchiveNotifier =
+      ref.read(sessionAutoArchiveConfigProvider.notifier);
+  await autoArchiveNotifier.ready;
+  final autoArchive = ref.read(sessionAutoArchiveConfigProvider);
   final repo = ref.read(patientRepositoryProvider);
+  if (autoArchive.enabled && autoArchive.inactiveDays > 0) {
+    final cutoff =
+        DateTime.now().subtract(Duration(days: autoArchive.inactiveDays));
+    await repo.archiveInactiveBefore(cutoff);
+  }
   yield await repo.getAll();
 });
 
@@ -909,6 +918,119 @@ class AiFeedbackPromptNotifier extends StateNotifier<String> {
   Future<void> reset() async {
     state = OutputSchemaBuilder.defaultAiFeedbackPrompt;
     await _repo.delete(kAiFeedbackPromptSettingKey);
+  }
+}
+
+// ---- 会话设置：不活跃会话自动归档（默认开启，5 天） ----
+
+const String kSessionAutoArchiveConfigKey = 'session_auto_archive_config';
+
+class SessionAutoArchiveConfig {
+  static const int defaultInactiveDays = 5;
+  static const int minInactiveDays = 1;
+  static const int maxInactiveDays = 365;
+
+  final bool enabled;
+  final int inactiveDays;
+
+  const SessionAutoArchiveConfig({
+    this.enabled = true,
+    this.inactiveDays = defaultInactiveDays,
+  });
+
+  SessionAutoArchiveConfig copyWith({
+    bool? enabled,
+    int? inactiveDays,
+  }) =>
+      SessionAutoArchiveConfig(
+        enabled: enabled ?? this.enabled,
+        inactiveDays: (inactiveDays ?? this.inactiveDays)
+            .clamp(minInactiveDays, maxInactiveDays),
+      );
+
+  Map<String, dynamic> toJson() => {
+        'enabled': enabled,
+        'inactive_days': inactiveDays,
+      };
+
+  factory SessionAutoArchiveConfig.fromJson(Map<String, dynamic> json) {
+    final rawDays = json['inactive_days'];
+    final parsedDays = rawDays is int
+        ? rawDays
+        : int.tryParse(rawDays?.toString() ?? '') ?? defaultInactiveDays;
+    return SessionAutoArchiveConfig(
+      enabled: json['enabled'] as bool? ?? true,
+      inactiveDays: parsedDays.clamp(minInactiveDays, maxInactiveDays),
+    );
+  }
+}
+
+final sessionAutoArchiveConfigProvider = StateNotifierProvider<
+    SessionAutoArchiveConfigNotifier, SessionAutoArchiveConfig>((ref) {
+  return SessionAutoArchiveConfigNotifier(
+    ref.read(settingsRepositoryProvider),
+    ref.read(patientRepositoryProvider),
+    ref,
+  );
+});
+
+class SessionAutoArchiveConfigNotifier
+    extends StateNotifier<SessionAutoArchiveConfig> {
+  final SettingsRepository _repo;
+  final PatientRepository _patientRepo;
+  final Ref _ref;
+
+  late final Future<void> ready;
+
+  SessionAutoArchiveConfigNotifier(this._repo, this._patientRepo, this._ref)
+      : super(const SessionAutoArchiveConfig()) {
+    ready = _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final raw = await _repo.get(kSessionAutoArchiveConfigKey);
+      if (raw == null || raw.trim().isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        state = SessionAutoArchiveConfig.fromJson(decoded);
+      }
+    } catch (_) {
+      // keep defaults on parse/read error
+    }
+  }
+
+  Future<int> setEnabled(bool enabled) async {
+    final next = state.copyWith(enabled: enabled);
+    state = next;
+    await _repo.set(kSessionAutoArchiveConfigKey, jsonEncode(next.toJson()));
+    if (enabled) {
+      return applyNow();
+    }
+    return 0;
+  }
+
+  Future<int> setInactiveDays(int days) async {
+    final next = state.copyWith(inactiveDays: days);
+    state = next;
+    await _repo.set(kSessionAutoArchiveConfigKey, jsonEncode(next.toJson()));
+    if (next.enabled) {
+      return applyNow();
+    }
+    return 0;
+  }
+
+  /// 立即按当前配置归档超期不活跃会话；若归档数量 > 0 自动刷新会话列表。
+  Future<int> applyNow({DateTime? now}) async {
+    await ready;
+    if (!state.enabled || state.inactiveDays <= 0) return 0;
+    final cutoff =
+        (now ?? DateTime.now()).subtract(Duration(days: state.inactiveDays));
+    final count = await _patientRepo.archiveInactiveBefore(cutoff);
+    if (count > 0) {
+      _ref.invalidate(patientsProvider);
+    }
+    return count;
   }
 }
 

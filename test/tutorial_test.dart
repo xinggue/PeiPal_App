@@ -44,6 +44,31 @@ class MockPatientRepo implements PatientRepository {
   Future<void> update(Patient patient) async => _map[patient.id] = patient;
 
   @override
+  Future<int> archiveInactiveBefore(DateTime inactiveBefore) async {
+    var count = 0;
+    for (final entry in _map.entries.toList()) {
+      final p = entry.value;
+      if (p.status == PatientStatus.active &&
+          p.updatedAt.isBefore(inactiveBefore)) {
+        _map[entry.key] = Patient(
+          id: p.id,
+          name: p.name,
+          gender: p.gender,
+          age: p.age,
+          medicalRecordNumber: p.medicalRecordNumber,
+          notes: p.notes,
+          status: PatientStatus.discharged,
+          extraData: p.extraData,
+          createdAt: p.createdAt,
+          updatedAt: p.updatedAt,
+        );
+        count++;
+      }
+    }
+    return count;
+  }
+
+  @override
   Future<void> delete(String id) async => _map.remove(id);
 }
 

@@ -69,7 +69,7 @@ class MessageBubble extends ConsumerWidget {
         isRecord ? (message.recordMeta?.aiFeedback?.trim() ?? '') : '';
 
     final bubble = Container(
-      margin: EdgeInsets.only(bottom: aiFeedback.isNotEmpty ? 6 : 8),
+      margin: EdgeInsets.only(bottom: aiFeedback.isNotEmpty ? 3 : 8),
       constraints: BoxConstraints(
         maxWidth: isRecord
             ? MediaQuery.of(context).size.width * 0.85
@@ -1139,11 +1139,8 @@ class _AiFeedbackBubble extends ConsumerStatefulWidget {
 }
 
 class _AiFeedbackBubbleState extends ConsumerState<_AiFeedbackBubble> {
+  static const int _collapsedMaxLines = 2;
   bool _expanded = false;
-
-  bool get _isLong =>
-      widget.feedback.length > 160 ||
-      '\n'.allMatches(widget.feedback).length >= 5;
 
   void _showActions() {
     showModalBottomSheet<void>(
@@ -1186,77 +1183,107 @@ class _AiFeedbackBubbleState extends ConsumerState<_AiFeedbackBubble> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final screenWidth = MediaQuery.of(context).size.width;
+    final subMaxWidth = (screenWidth * 0.74).clamp(180.0, 340.0);
 
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onLongPress: _showActions,
-      onTap: _isLong ? () => setState(() => _expanded = !_expanded) : null,
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 8),
-        constraints: BoxConstraints(
-          maxWidth: MediaQuery.of(context).size.width * 0.78,
-        ),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: BoxDecoration(
-          color: cs.secondaryContainer.withValues(alpha: 0.45),
-          borderRadius: const BorderRadius.only(
-            topLeft: Radius.circular(4),
-            topRight: Radius.circular(14),
-            bottomLeft: Radius.circular(14),
-            bottomRight: Radius.circular(14),
-          ),
-          border: Border.all(
-            color: cs.outlineVariant.withValues(alpha: 0.45),
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Icons.chat_bubble_outline_rounded,
-                  size: 13,
-                  color: cs.onSurfaceVariant,
-                ),
-                const SizedBox(width: 5),
-                Text(
-                  'AI 留言',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w500,
-                    color: cs.onSurfaceVariant,
+    final baseStyle = TextStyle(
+      fontSize: 12,
+      height: 1.4,
+      color: cs.onSurfaceVariant,
+    );
+    final labelStyle = baseStyle.copyWith(
+      fontWeight: FontWeight.w500,
+      color: cs.primary.withValues(alpha: 0.85),
+    );
+    final textSpan = TextSpan(
+      style: baseStyle,
+      children: [
+        TextSpan(text: 'AI 留言 · ', style: labelStyle),
+        TextSpan(text: widget.feedback),
+      ],
+    );
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: subMaxWidth),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // 扣除左右内边距与左侧缩进，精确判定文本是否超出折叠上限（2行）
+          final innerMaxWidth = (constraints.maxWidth - 28).clamp(80.0, 340.0);
+          final painter = TextPainter(
+            text: textSpan,
+            maxLines: _collapsedMaxLines,
+            textDirection: Directionality.of(context),
+            textScaler: MediaQuery.textScalerOf(context),
+          )..layout(maxWidth: innerMaxWidth);
+          final overflows = painter.didExceedMaxLines;
+          final canToggle = overflows || _expanded;
+
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onLongPress: _showActions,
+            onTap: canToggle
+                ? () => setState(() => _expanded = !_expanded)
+                : null,
+            child: AnimatedSize(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.topLeft,
+              child: Container(
+                margin: const EdgeInsets.only(left: 8, bottom: 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerLow,
+                  borderRadius: const BorderRadius.only(
+                    topLeft: Radius.circular(4),
+                    topRight: Radius.circular(10),
+                    bottomLeft: Radius.circular(10),
+                    bottomRight: Radius.circular(10),
+                  ),
+                  border: Border.all(
+                    color: cs.outlineVariant.withValues(alpha: 0.45),
                   ),
                 ),
-              ],
-            ),
-            const SizedBox(height: 5),
-            Text(
-              widget.feedback,
-              maxLines: _isLong && !_expanded ? 5 : null,
-              overflow:
-                  _isLong && !_expanded ? TextOverflow.ellipsis : null,
-              style: TextStyle(
-                fontSize: 13,
-                height: 1.45,
-                color: cs.onSurface,
-              ),
-            ),
-            if (_isLong) ...[
-              const SizedBox(height: 4),
-              Text(
-                _expanded ? '收起' : '展开全部',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w500,
-                  color: cs.primary,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text.rich(
+                      textSpan,
+                      maxLines: _expanded ? null : _collapsedMaxLines,
+                      overflow: _expanded
+                          ? TextOverflow.visible
+                          : TextOverflow.ellipsis,
+                    ),
+                    if (canToggle) ...[
+                      const SizedBox(height: 2),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            _expanded ? '收起' : '点击展开',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w500,
+                              color: cs.primary,
+                            ),
+                          ),
+                          Icon(
+                            _expanded
+                                ? Icons.expand_less_rounded
+                                : Icons.expand_more_rounded,
+                            size: 14,
+                            color: cs.primary,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
                 ),
               ),
-            ],
-          ],
-        ),
+            ),
+          );
+        },
       ),
     );
   }

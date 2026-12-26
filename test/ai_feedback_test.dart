@@ -20,7 +20,7 @@ import 'package:peipal/presentation/pages/settings/session_settings_page.dart';
 import 'package:peipal/presentation/widgets/chat/message_bubble.dart';
 import 'package:peipal/providers/providers.dart';
 
-import 'tutorial_test.dart' show MockSettingsRepo;
+import 'tutorial_test.dart' show MockPatientRepo, MockSettingsRepo;
 
 class _ScriptedApiService extends Fake implements ApiService {
   final List<dynamic> script;
@@ -443,10 +443,31 @@ void main() {
   });
 
   group('UI: SessionSettingsPage & MessageBubble', () {
-    testWidgets('SessionSettingsPage defaults toggle ON and supports editing/resetting prompt', (tester) async {
+    testWidgets('SessionSettingsPage defaults toggles ON (5 days) and supports editing prompt & auto-archive days', (tester) async {
       final repo = MockSettingsRepo();
+      final patientRepo = MockPatientRepo();
+      final oldAt = DateTime.now().subtract(const Duration(days: 6));
+      final recentAt = DateTime.now().subtract(const Duration(days: 2));
+      await patientRepo.insert(Patient(
+        id: 'p_old',
+        name: '老会话',
+        status: PatientStatus.active,
+        createdAt: oldAt,
+        updatedAt: oldAt,
+      ));
+      await patientRepo.insert(Patient(
+        id: 'p_recent',
+        name: '近期会话',
+        status: PatientStatus.active,
+        createdAt: recentAt,
+        updatedAt: recentAt,
+      ));
+
       final container = ProviderContainer(
-        overrides: [settingsRepositoryProvider.overrideWithValue(repo)],
+        overrides: [
+          settingsRepositoryProvider.overrideWithValue(repo),
+          patientRepositoryProvider.overrideWithValue(patientRepo),
+        ],
       );
       addTearDown(container.dispose);
 
@@ -461,10 +482,14 @@ void main() {
       expect(find.text('会话设置'), findsOneWidget);
       expect(find.text('生成后附带 AI 建议与提醒'), findsOneWidget);
       expect(find.text('AI 留言提示词'), findsOneWidget);
-      expect(
-        tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
-        isTrue,
-      );
+      expect(find.text('自动归档不活跃会话'), findsOneWidget);
+      expect(find.text('超过 5 天未活跃自动归档'), findsOneWidget);
+      expect(find.text('5 天'), findsOneWidget);
+
+      final aiSwitchFinder = find.widgetWithText(SwitchListTile, '生成后附带 AI 建议与提醒');
+      final archiveSwitchFinder = find.widgetWithText(SwitchListTile, '自动归档不活跃会话');
+      expect(tester.widget<SwitchListTile>(aiSwitchFinder).value, isTrue);
+      expect(tester.widget<SwitchListTile>(archiveSwitchFinder).value, isTrue);
 
       // Edit custom prompt
       await tester.tap(find.text('AI 留言提示词'));
@@ -485,30 +510,56 @@ void main() {
       expect(repo.data.containsKey(kAiFeedbackPromptSettingKey), isFalse);
       expect(find.text('已自定义'), findsNothing);
 
-      // Toggle off
-      await tester.tap(find.byType(SwitchListTile));
+      // Change auto-archive days to 3 days -> archives p_old, keeps p_recent & preserves oldAt
+      await tester.tap(find.text('不活跃时长'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('3 天'));
+      await tester.tap(find.text('确定'));
       await tester.pumpAndSettle();
 
+      expect(find.text('超过 3 天未活跃自动归档'), findsOneWidget);
+      expect((await patientRepo.getById('p_old'))!.status, PatientStatus.discharged);
+      expect((await patientRepo.getById('p_old'))!.updatedAt, oldAt);
+      expect((await patientRepo.getById('p_recent'))!.status, PatientStatus.active);
+
+      // Toggle both switches off
+      await tester.tap(aiSwitchFinder);
+      await tester.tap(archiveSwitchFinder);
+      await tester.pumpAndSettle();
+
+      expect(tester.widget<SwitchListTile>(aiSwitchFinder).value, isFalse);
+      expect(tester.widget<SwitchListTile>(archiveSwitchFinder).value, isFalse);
+      expect(repo.data[kAiFeedbackEnabledSettingKey], 'false');
       expect(
-        tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+        SessionAutoArchiveConfig.fromJson(
+          jsonDecode(repo.data[kSessionAutoArchiveConfigKey]!)
+              as Map<String, dynamic>,
+        ).enabled,
         isFalse,
       );
-      expect(repo.data[kAiFeedbackEnabledSettingKey], 'false');
 
       // Drain AppToast auto-dismiss timer cleanly.
       await tester.pump(const Duration(seconds: 3));
       await tester.pumpAndSettle();
     });
 
-    testWidgets('MessageBubble renders AI 留言 bubble only when recordMeta.aiFeedback is non-empty', (tester) async {
-      final withFeedback = Message.generatedRecord(
+    testWidgets('MessageBubble renders compact capped AI 留言 sub-bubble that expands on tap', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const longNote =
+          '语音里提到左侧肺结节，但上传的胸部CT报告写的是右肺下叶8mm磨玻璃结节，这里暂按CT报告写入右肺；另外材料里提了高血压病史5年但未说明目前降压药方案及近期血压控制情况，建议补充确认。';
+
+      final withLongFeedback = Message.generatedRecord(
         patientId: 'p1',
         recordJson: jsonEncode({'主诉': '咳嗽3天'}),
         templateId: 't1',
         recordMeta: RecordMeta(
           templateName: '门诊病历',
           generatedAt: DateTime(2026, 12, 26, 10, 0),
-          aiFeedback: '材料未提及药物过敏史，建议核对。',
+          aiFeedback: longNote,
         ),
       );
       final withoutFeedback = Message.generatedRecord(
@@ -525,12 +576,14 @@ void main() {
         ProviderScope(
           child: MaterialApp(
             home: Scaffold(
-              body: Consumer(
-                builder: (context, ref, _) => Column(
-                  children: [
-                    MessageBubble(message: withFeedback, ref: ref),
-                    MessageBubble(message: withoutFeedback, ref: ref),
-                  ],
+              body: SingleChildScrollView(
+                child: Consumer(
+                  builder: (context, ref, _) => Column(
+                    children: [
+                      MessageBubble(message: withLongFeedback, ref: ref),
+                      MessageBubble(message: withoutFeedback, ref: ref),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -539,8 +592,70 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('AI 留言'), findsOneWidget);
-      expect(find.text('材料未提及药物过敏史，建议核对。'), findsOneWidget);
+      // Long note starts collapsed with tap-to-expand indicator
+      expect(find.text('点击展开'), findsOneWidget);
+      expect(find.text('收起'), findsNothing);
+      final collapsedHeight = tester.getSize(find.byType(AnimatedSize)).height;
+
+      // Tap to expand -> grows taller and shows 收起
+      await tester.tap(find.text('点击展开'));
+      await tester.pumpAndSettle();
+      expect(find.text('收起'), findsOneWidget);
+      expect(find.text('点击展开'), findsNothing);
+      final expandedHeight = tester.getSize(find.byType(AnimatedSize)).height;
+      expect(expandedHeight, greaterThan(collapsedHeight));
+
+      // Tap to collapse back
+      await tester.tap(find.text('收起'));
+      await tester.pumpAndSettle();
+      expect(find.text('点击展开'), findsOneWidget);
+    });
+  });
+
+  group('Session auto-archive logic', () {
+    test('defaults to 5 days and archives only inactive active sessions while preserving updatedAt', () async {
+      final settingsRepo = MockSettingsRepo();
+      final patientRepo = MockPatientRepo();
+      final now = DateTime(2026, 12, 26, 12, 0);
+
+      final stale = Patient(
+        id: 'stale',
+        name: '超过5天',
+        status: PatientStatus.active,
+        createdAt: now.subtract(const Duration(days: 10)),
+        updatedAt: now.subtract(const Duration(days: 5, minutes: 1)),
+      );
+      final borderline = Patient(
+        id: 'borderline',
+        name: '未满5天',
+        status: PatientStatus.active,
+        createdAt: now.subtract(const Duration(days: 10)),
+        updatedAt: now.subtract(const Duration(days: 4, hours: 23)),
+      );
+      await patientRepo.insert(stale);
+      await patientRepo.insert(borderline);
+
+      final container = ProviderContainer(
+        overrides: [
+          settingsRepositoryProvider.overrideWithValue(settingsRepo),
+          patientRepositoryProvider.overrideWithValue(patientRepo),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final notifier = container.read(sessionAutoArchiveConfigProvider.notifier);
+      await notifier.ready;
+      expect(container.read(sessionAutoArchiveConfigProvider).enabled, isTrue);
+      expect(container.read(sessionAutoArchiveConfigProvider).inactiveDays, 5);
+
+      final archivedCount = await notifier.applyNow(now: now);
+      expect(archivedCount, 1);
+
+      final staleAfter = (await patientRepo.getById('stale'))!;
+      final borderlineAfter = (await patientRepo.getById('borderline'))!;
+      expect(staleAfter.status, PatientStatus.discharged);
+      expect(staleAfter.updatedAt, stale.updatedAt);
+      expect(borderlineAfter.status, PatientStatus.active);
     });
   });
 }
