@@ -18,6 +18,7 @@ class _TimelineEntry {
   final bool isAiFeedback;
   final String label;
   final String rawText;
+  final String? title;
 
   const _TimelineEntry({
     required this.timestamp,
@@ -25,6 +26,7 @@ class _TimelineEntry {
     required this.isAiFeedback,
     required this.label,
     required this.rawText,
+    this.title,
   });
 }
 
@@ -48,6 +50,10 @@ class StagePromptCompiler {
     if (plan.patient.notes != null && plan.patient.notes!.trim().isNotEmpty) {
       texts.add(plan.patient.notes!);
     }
+    for (final e in plan.patient.extraData.entries) {
+      final val = e.value?.toString().trim() ?? '';
+      if (val.isNotEmpty) texts.add(val);
+    }
     for (final m in plan.historicalRecords) {
       final json = m.recordJson;
       if (json != null && json.trim().isNotEmpty) {
@@ -70,6 +76,11 @@ class StagePromptCompiler {
               : (m.extractedText?.trim() ?? '');
 
       if (ocrContent.isNotEmpty) {
+        if (m.type == MessageType.photo &&
+            textContent.isNotEmpty &&
+            textContent != ocrContent) {
+          texts.add(textContent);
+        }
         texts.add(ocrContent);
       } else if (asrContent.isNotEmpty) {
         texts.add(asrContent);
@@ -148,12 +159,18 @@ class StagePromptCompiler {
 
       if (ocrContent.isNotEmpty) {
         final typeLabel = m.type == MessageType.document ? '文档提取' : '图片OCR';
+        final photoTitle = (m.type == MessageType.photo &&
+                textContent.isNotEmpty &&
+                textContent != ocrContent)
+            ? textContent
+            : null;
         entries.add(_TimelineEntry(
           timestamp: m.createdAt,
           orderRank: 0,
           isAiFeedback: false,
           label: '[用户消息][$typeLabel]',
           rawText: ocrContent,
+          title: photoTitle,
         ));
       } else if (asrContent.isNotEmpty) {
         entries.add(_TimelineEntry(
@@ -403,6 +420,18 @@ class StagePromptCompiler {
           : plan.patient.medicalRecordNumber!;
       userBuffer.write('，编号: $subjectId');
     }
+    userBuffer.write('，建档时间: ${_dateFormat.format(plan.patient.createdAt)}');
+    final extraParts = <String>[];
+    for (final e in plan.patient.extraData.entries) {
+      final k = e.key.trim();
+      final v = e.value?.toString().trim() ?? '';
+      if (k.isNotEmpty && v.isNotEmpty) {
+        extraParts.add('$k: ${redaction.redact(v)}');
+      }
+    }
+    if (extraParts.isNotEmpty) {
+      userBuffer.write('\n附加信息: ${extraParts.join('，')}');
+    }
     if (plan.patient.notes != null && plan.patient.notes!.isNotEmpty) {
       userBuffer.write('\n备注: ${redaction.redact(plan.patient.notes!)}');
     }
@@ -414,20 +443,34 @@ class StagePromptCompiler {
       for (int i = 0; i < plan.historicalRecords.length; i++) {
         final m = plan.historicalRecords[i];
         final timeStr = _dateFormat.format(m.createdAt);
-        userBuffer.writeln('--- 历史文书 #${i + 1} ($timeStr) ---');
+        final tmplName = m.recordMeta?.templateName?.trim() ?? '';
+        final ctName = m.recordMeta?.contentTemplateName?.trim() ?? '';
+        final metaLabel = [
+          if (tmplName.isNotEmpty) tmplName,
+          if (ctName.isNotEmpty) ctName,
+        ].join(' / ');
+        final headerDetail =
+            metaLabel.isNotEmpty ? '$timeStr · $metaLabel' : timeStr;
+        userBuffer.writeln('--- 历史文书 #${i + 1} ($headerDetail) ---');
         userBuffer.writeln(redaction.redact(m.recordJson ?? ''));
       }
     }
 
     // 3. Chat & Materials Stream (聊天记录、语音识别、图片OCR材料及历史AI附言：按时间线混排)
-    userBuffer.writeln('\n【本次聊天记录与材料】：');
+    final materialsHeader = (!plan.allMaterials && plan.historicalRecords.isNotEmpty)
+        ? '\n【本次聊天记录与材料（增量模式：仅含末次历史文书后的新增素材）】：'
+        : '\n【本次聊天记录与材料】：';
+    userBuffer.writeln(materialsHeader);
     if (timelineEntries.isEmpty) {
       userBuffer.writeln('(暂无其他聊天记录，请根据上方基础信息与历史文书规范生成)');
     } else {
       for (final entry in timelineEntries) {
         final timeStr = _dateFormat.format(entry.timestamp);
+        final entryLabel = (entry.title != null && entry.title!.isNotEmpty)
+            ? '${entry.label.substring(0, entry.label.length - 1)} · ${redaction.redact(entry.title!)}]'
+            : entry.label;
         userBuffer.writeln(
-          '[$timeStr] ${entry.label} ${redaction.redact(entry.rawText)}',
+          '[$timeStr] $entryLabel ${redaction.redact(entry.rawText)}',
         );
       }
     }

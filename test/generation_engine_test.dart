@@ -1131,5 +1131,102 @@ I will output a standard concise 查体 with caveat. Since JSON only.{"查体":"
       );
       expect(issues.isEmpty, isTrue);
     });
+
+    test('StagePromptCompiler injects timeline guidance, createdAt, extraData, record templateName, photo OCR title, and incremental header', () {
+      final p = Patient(
+        id: 'p_ctx',
+        name: '林小华',
+        gender: Gender.female,
+        age: 56,
+        extraData: const {'科室': '神经内科', '陪护': '林小华家属'},
+        createdAt: DateTime(2026, 12, 27, 10, 15),
+      );
+      final t = Template(
+        id: 't_daily',
+        name: '日常病程录',
+        slots: const [
+          TemplateSlot(key: '日常病程', label: '日常病程', type: SlotType.text),
+        ],
+      );
+      final hist = Message.generatedRecord(
+        patientId: p.id,
+        templateId: 'tpl_first',
+        recordJson: '{"主诉": "头晕3天"}',
+        recordMeta: RecordMeta(
+          templateName: '首次病程录',
+          contentTemplateName: '通用模板',
+          generatedAt: DateTime(2026, 12, 28, 9, 0),
+        ),
+      ).copyWith(createdAt: DateTime(2026, 12, 28, 9, 0));
+      final photoOcr = Message(
+        patientId: p.id,
+        sender: MessageSender.user,
+        type: MessageType.photo,
+        filePaths: const ['/tmp/ct.jpg'],
+        fileSizes: const [100],
+        content: '头颅MR平扫报告',
+        extractedText: '双侧基底节区腔隙性脑梗死',
+        createdAt: DateTime(2026, 12, 29, 14, 20),
+      );
+
+      final plan = GenerationPlan(
+        template: t,
+        patient: p,
+        historicalRecords: [hist],
+        rawChatStream: [photoOcr],
+        allMaterials: false,
+        now: DateTime(2026, 12, 30, 8, 30),
+      );
+
+      final compiled = StagePromptCompiler.compile(
+        plan: plan,
+        batchSlots: t.slots,
+        accumulatedOutputs: const {},
+      );
+
+      // System prompt explicitly teaches relative-date anchoring
+      expect(compiled.systemPrompt, contains('相对时间'));
+      expect(compiled.systemPrompt, contains('昨天消息里说的“今天”'));
+
+      // User prompt includes session createdAt, redacted extraData, record template name,
+      // incremental scope header, and photo OCR document title
+      expect(compiled.userPrompt, contains('建档时间: 2026-12-27 10:15'));
+      expect(compiled.userPrompt, contains('附加信息: 科室: 神经内科'));
+      expect(compiled.userPrompt, isNot(contains('林小华')));
+      expect(
+        compiled.userPrompt,
+        contains('--- 历史文书 #1 (2026-12-28 09:00 · 首次病程录 / 通用模板) ---'),
+      );
+      expect(
+        compiled.userPrompt,
+        contains('【本次聊天记录与材料（增量模式：仅含末次历史文书后的新增素材）】'),
+      );
+      expect(
+        compiled.userPrompt,
+        contains('[2026-12-29 14:20] [用户消息][图片OCR · 头颅MR平扫报告]'),
+      );
+      expect(compiled.userPrompt, contains('【当前生成时间】：2026-12-30 08:30 (星期三)'));
+    });
+
+    test('LlmPromptConfig auto-upgrades unedited previous default role block to include time rules', () {
+      const prevDefaultRole =
+          '你是最优秀最聪明最努力基本功最扎实的实习新星，现在为你的上级担任严谨、专业的文书助手。你的职责是根据会话中的全部素材，为文书「{document_title}」撰写符合规范的字段内容。我们会尽可能地提供信息，包括先前有哪些文书和字段已经填写完毕，具体内容是什么；本次有哪些需要你填写的字段，它们各自的示范内容、填写要求等。如果偶尔这些信息未被提供，你可以信赖你的背景知识和基本功。\n'
+          '你接收到的素材主要来自于与上级的聊天记录，内容种类繁杂，包括但不限于：口语化表达的，长短不一的信息和指令；文书拍照后ocr产生的质量参差不齐的，可能有页面顺序错误以及错别字的大段文字识别内容；中英文混杂的，可能有截断或谐音错字的语音转文字内容。但作为经验老道、年富力强的你，这就是你的工作日常，相信你能够从容应对。\n'
+          '每条聊天记录按「[时间] [用户消息][消息类型] 内容」格式提供，其中消息类型包括文字、语音转写、图片OCR、文档提取，均代表上级发来的素材与指示。';
+      final loaded = LlmPromptConfig.fromJson({
+        'system_blocks': [
+          {
+            'id': 'role',
+            'label': '系统角色与定位',
+            'description': '定义 AI 的身份与撰写文书的目的',
+            'templateText': prevDefaultRole,
+            'isEnabled': true,
+          },
+        ],
+      });
+      final upgradedRole =
+          loaded.effectiveSystemBlocks.firstWhere((b) => b.id == 'role');
+      expect(upgradedRole.templateText, contains('请高度重视时间线与日期推算'));
+    });
   });
 }

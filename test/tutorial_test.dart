@@ -372,19 +372,44 @@ void main() {
       expect(messages.any((m) => m.type == MessageType.generatedRecord), isFalse);
 
       final templates = await templateRepo.getAll();
-      expect(templates.length, 1);
-      expect(templates.first.id, SampleDataService.sampleTemplateId);
-      expect(templates.first.name, '示例病史');
-      expect(templates.first.slots.length, 8);
-      expect(templates.first.slots.first.key, '主诉');
+      expect(templates.length, 2);
+      final firstProgress = templates.firstWhere(
+        (t) => t.id == SampleDataService.sampleTemplateId,
+      );
+      expect(firstProgress.name, '首次病程录');
+      expect(firstProgress.slots.length, 8);
+      expect(firstProgress.slots.first.key, '主诉');
+      final steps = firstProgress.pipeline.computeTopologicalSteps(
+        firstProgress.slots,
+      );
+      expect(steps.length, 4);
+      expect(steps[0].slotKeys, containsAll(['辅检', '查体']));
+      expect(steps[1].slotKeys, containsAll(['主诉', '现病史', '既往史']));
+      expect(steps[2].slotKeys, containsAll(['诊断', '诊断依据']));
+      expect(steps[3].slotKeys, ['诊疗计划']);
+
+      final dailyProgress = templates.firstWhere(
+        (t) => t.id == SampleDataService.sampleDailyProgressTemplateId,
+      );
+      expect(dailyProgress.name, '日常病程录');
+      expect(dailyProgress.slots.length, 1);
+      expect(dailyProgress.slots.first.key, '日常病程');
 
       final contentTemplates = await contentTemplateRepo.getAll();
-      expect(contentTemplates.length, 1);
-      expect(contentTemplates.first.name, '通用模板');
-      expect(contentTemplates.first.slots['主诉']?.guidance, isNotEmpty);
-      expect(contentTemplates.first.slots['查体']?.examples, isNotEmpty);
+      expect(contentTemplates.length, 3);
+      expect(
+        contentTemplates.map((c) => c.name).toSet(),
+        {'通用模板', '日常病程录通用模板', '神经内科日常模板'},
+      );
+      final genericCt = contentTemplates.firstWhere((c) => c.name == '通用模板');
+      expect(genericCt.slots['主诉']?.guidance, isNotEmpty);
+      expect(genericCt.slots['查体']?.examples, isNotEmpty);
 
       expect(settingsRepo.data[SampleDataService.keySampleSeeded], 'true');
+      expect(
+        settingsRepo.data[SampleDataService.keySampleVersion],
+        SampleDataService.currentSampleVersion,
+      );
     });
 
     test('Does not duplicate data when called again without force', () async {
