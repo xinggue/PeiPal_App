@@ -2,15 +2,18 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:go_router/go_router.dart';
 
+import '../common/app_toast.dart';
 import '../common/full_screen_image_viewer.dart';
 import '../../../data/services/processing_service.dart';
 import '../../../data/services/ble/character_sanitizer.dart';
 import '../../../domain/models/message.dart';
 import '../../../domain/models/document_parse_info.dart';
+import '../../../providers/providers.dart';
 import '../../pages/chat/typing_send_sheet.dart';
 import 'ocr_text_details_dialog.dart';
 
@@ -930,16 +933,21 @@ class _RecordBubbleState extends ConsumerState<_RecordBubble> {
     final unsupported = CharacterSanitizer.findUnsupportedCharacters(
       fields.values.map((v) => v.toString()).join(),
     );
+    final aiFeedback = widget.message.recordMeta?.aiFeedback?.trim() ?? '';
 
-    return InkWell(
-      borderRadius: BorderRadius.circular(10),
-      onTap: () {
-        context.push(
-            '/patients/${widget.message.patientId}/records/${widget.message.id}/review');
-      },
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: () {
+            context.push(
+                '/patients/${widget.message.patientId}/records/${widget.message.id}/review');
+          },
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
           Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
@@ -1097,6 +1105,150 @@ class _RecordBubbleState extends ConsumerState<_RecordBubble> {
           ),
         ],
       ),
+    ),
+        if (aiFeedback.isNotEmpty) ...[
+          Divider(
+            height: 14,
+            thickness: 0.5,
+            color: Theme.of(context)
+                .colorScheme
+                .outlineVariant
+                .withValues(alpha: 0.5),
+          ),
+          _AiFeedbackFooter(
+            message: widget.message,
+            feedback: aiFeedback,
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _AiFeedbackFooter extends ConsumerStatefulWidget {
+  final Message message;
+  final String feedback;
+
+  const _AiFeedbackFooter({
+    required this.message,
+    required this.feedback,
+  });
+
+  @override
+  ConsumerState<_AiFeedbackFooter> createState() => _AiFeedbackFooterState();
+}
+
+class _AiFeedbackFooterState extends ConsumerState<_AiFeedbackFooter> {
+  static const int _collapsedMaxLines = 2;
+  bool _expanded = false;
+
+  void _showActions() {
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.copy_outlined),
+              title: const Text('复制留言'),
+              onTap: () async {
+                Navigator.pop(ctx);
+                await Clipboard.setData(ClipboardData(text: widget.feedback));
+                if (mounted) {
+                  showAppToast(context, '已复制留言');
+                }
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline, color: Colors.red),
+              title: const Text('删除此留言', style: TextStyle(color: Colors.red)),
+              onTap: () async {
+                Navigator.pop(ctx);
+                await ref
+                    .read(messageRepositoryProvider)
+                    .clearRecordAiFeedback(widget.message.id);
+                ref.invalidate(messagesProvider(widget.message.patientId));
+                if (mounted) {
+                  showAppToast(context, '已删除此留言');
+                }
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final textStyle = TextStyle(
+      fontSize: 12,
+      height: 1.4,
+      color: Colors.grey[600],
+    );
+    final textSpan = TextSpan(
+      style: textStyle,
+      children: [
+        TextSpan(
+          text: 'AI留言：',
+          style: textStyle.copyWith(fontWeight: FontWeight.w500),
+        ),
+        TextSpan(text: widget.feedback),
+      ],
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // 预留右侧低调小箭头宽度，精确判定文本是否超出 2 行上限
+        const iconSlotWidth = 20.0;
+        final textMaxWidth =
+            (constraints.maxWidth - iconSlotWidth).clamp(60.0, double.infinity);
+        final painter = TextPainter(
+          text: textSpan,
+          maxLines: _collapsedMaxLines,
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+        )..layout(maxWidth: textMaxWidth);
+        final overflows = painter.didExceedMaxLines;
+        final canToggle = overflows || _expanded;
+
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onLongPress: _showActions,
+          onTap: canToggle
+              ? () => setState(() => _expanded = !_expanded)
+              : null,
+          child: AnimatedSize(
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topLeft,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Text.rich(
+                    textSpan,
+                    maxLines: _expanded ? null : _collapsedMaxLines,
+                    overflow: _expanded
+                        ? TextOverflow.visible
+                        : TextOverflow.ellipsis,
+                  ),
+                ),
+                if (canToggle)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4, top: 1),
+                    child: Icon(
+                      _expanded ? Icons.expand_less : Icons.expand_more,
+                      size: 16,
+                      color: Colors.grey,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }

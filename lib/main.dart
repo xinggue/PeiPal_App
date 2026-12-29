@@ -118,8 +118,13 @@ class _DocMasterPeiAppState extends ConsumerState<DocMasterPeiApp>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     AppLifecycleGate.instance.updateLifecycleState(state);
-    if (state == AppLifecycleState.resumed && !kIsWeb && Platform.isIOS) {
-      unawaited(ref.read(storefrontComplianceProvider.notifier).refresh());
+    if (state == AppLifecycleState.resumed) {
+      unawaited(
+        ref.read(sessionAutoArchiveConfigProvider.notifier).applyNow(),
+      );
+      if (!kIsWeb && Platform.isIOS) {
+        unawaited(ref.read(storefrontComplianceProvider.notifier).refresh());
+      }
     }
   }
 

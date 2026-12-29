@@ -1,8 +1,24 @@
 import 'dart:convert';
 
 import '../../../domain/models/template.dart';
+import 'output_schema_builder.dart';
+
+class SanitizedBatchOutput {
+  final Map<String, String> fieldValues;
+  final String? aiFeedback;
+
+  const SanitizedBatchOutput({
+    required this.fieldValues,
+    this.aiFeedback,
+  });
+}
 
 class OutputSanitizer {
+  static final RegExp _emptyFeedbackPattern = RegExp(
+    r'^(?:无|暂无|无特殊|无异常|无补充|无新发现|无重要发现|无额外提醒|无须提醒|无需提醒|没有|没有新发现|略|空|none|null|n/a|nil)[。！!.\s]*$',
+    caseSensitive: false,
+  );
+
   /// 提取并清洗模型返回的 JSON，映射到目标 [batchSlots]。
   ///
   /// 特性：
@@ -16,6 +32,21 @@ class OutputSanitizer {
     required String rawResponse,
     required List<TemplateSlot> batchSlots,
   }) {
+    return sanitizeWithFeedback(
+      rawResponse: rawResponse,
+      batchSlots: batchSlots,
+      extractAiFeedback: false,
+    ).fieldValues;
+  }
+
+  /// 提取并清洗模型返回的 JSON，同时分离系统保留键 [OutputSchemaBuilder.aiFeedbackKey]。
+  ///
+  /// 模板字段永远优先：如果模板本身定义了同名槽位，则归属模板字段而不当作附言。
+  static SanitizedBatchOutput sanitizeWithFeedback({
+    required String rawResponse,
+    required List<TemplateSlot> batchSlots,
+    bool extractAiFeedback = true,
+  }) {
     final decoded = _extractBestJsonObject(rawResponse);
     if (decoded == null) {
       throw const FormatException('LLM 输出中未找到有效的 JSON 对象');
@@ -25,13 +56,20 @@ class OutputSanitizer {
     final labelMap = {for (final s in batchSlots) s.label: s};
 
     final sanitizedResult = <String, String>{};
+    String? aiFeedback;
     var matchedExplicitKeys = 0;
 
     for (final entry in decoded.entries) {
       final rawKey = entry.key.toString().trim();
       // 优先查 key，其次查 label
       final slotSpec = keyMap[rawKey] ?? labelMap[rawKey];
-      if (slotSpec == null) continue;
+      if (slotSpec == null) {
+        if (extractAiFeedback && rawKey == OutputSchemaBuilder.aiFeedbackKey) {
+          final flattened = _flattenValue(entry.value, '');
+          aiFeedback = normalizeAiFeedback(flattened);
+        }
+        continue;
+      }
 
       matchedExplicitKeys++;
       final val = entry.value;
@@ -51,7 +89,19 @@ class OutputSanitizer {
       }
     }
 
-    return sanitizedResult;
+    return SanitizedBatchOutput(
+      fieldValues: sanitizedResult,
+      aiFeedback: aiFeedback,
+    );
+  }
+
+  /// 归一化 AI 附言：过滤空串与“无 / 暂无 / none”等无实质信息的占位回复。
+  static String? normalizeAiFeedback(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    if (_emptyFeedbackPattern.hasMatch(trimmed)) return null;
+    return trimmed;
   }
 
   /// 从可能混杂推理文本、Markdown、重复 JSON 的原始模型响应中，提取出最合法的 JSON Map 对象

@@ -99,6 +99,8 @@ class GenerationEngine {
     String? reasoningEffortOverride,
     DateTime? now,
     PrivacyRedactionConfig privacyConfig = PrivacyRedactionConfig.defaults,
+    bool aiFeedbackEnabled = false,
+    String? aiFeedbackPrompt,
   }) {
     // 强制按时间正序排序
     final sortedMessages = List<Message>.from(chatMessages)
@@ -161,6 +163,8 @@ class GenerationEngine {
       reasoningEffortOverride: reasoningEffortOverride,
       now: now,
       privacyConfig: privacyConfig,
+      aiFeedbackEnabled: aiFeedbackEnabled,
+      aiFeedbackPrompt: aiFeedbackPrompt,
     );
   }
 }

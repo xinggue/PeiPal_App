@@ -440,15 +440,24 @@ class TaskCenter extends ChangeNotifier {
       task.stageDescription = '正在解析贴回的文书数据...';
       notifyListeners();
 
-      final rawSanitized = OutputSanitizer.sanitize(
+      final rawSanitized = OutputSanitizer.sanitizeWithFeedback(
         rawResponse: rawResponse,
         batchSlots: effectiveSlotList,
+        extractAiFeedback: plan.aiFeedbackEnabled,
       );
-      final sanitizedValues = (plan.privacyConfig.isEnabled &&
-              plan.privacyConfig.restoreOutput &&
-              plan.redactionSession != null)
-          ? plan.redactionSession!.restoreMap(rawSanitized)
-          : rawSanitized;
+      final shouldRestore = plan.privacyConfig.isEnabled &&
+          plan.privacyConfig.restoreOutput &&
+          plan.redactionSession != null;
+      final sanitizedValues = shouldRestore
+          ? plan.redactionSession!.restoreMap(rawSanitized.fieldValues)
+          : rawSanitized.fieldValues;
+      final restoredFeedback = rawSanitized.aiFeedback == null
+          ? null
+          : OutputSanitizer.normalizeAiFeedback(
+              shouldRestore
+                  ? plan.redactionSession!.restoreText(rawSanitized.aiFeedback!)
+                  : rawSanitized.aiFeedback!,
+            );
 
       final issues = RecordValidator.validateAll(
         slots: effectiveSlotList,
@@ -473,6 +482,10 @@ class TaskCenter extends ChangeNotifier {
         ],
         issues: issues,
         duration: Duration(milliseconds: task.effectiveDurationMs),
+        aiFeedback: restoredFeedback,
+        stageFeedbacks: rawSanitized.aiFeedback != null
+            ? [rawSanitized.aiFeedback!]
+            : const [],
       );
 
       task.generationResult = genResult;
@@ -635,6 +648,7 @@ class TaskCenter extends ChangeNotifier {
       slotSnapshots: RecordMeta.snapshotSlots(plan.template.sortedSlots),
       aiOriginalValues: Map.from(result.fieldValues),
       activeSlotKeys: activeKeys,
+      aiFeedback: result.aiFeedback,
     );
 
     final orderedMap = <String, String>{};

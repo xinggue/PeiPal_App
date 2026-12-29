@@ -57,7 +57,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 1. 通用中含「文书快捷生成管理」摘要，且无闪电图标，保留蓝牙/模型行内胶囊
+      // 1. 通用中含「会话设置」与「文书快捷生成管理」摘要，且无闪电图标，保留蓝牙/模型行内胶囊
+      expect(find.text('会话设置'), findsOneWidget);
       expect(find.text('文书快捷生成管理'), findsOneWidget);
       expect(find.text('快捷生成预设'), findsNothing);
       expect(find.byIcon(Icons.bolt_outlined), findsNothing);
