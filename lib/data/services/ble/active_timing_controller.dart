@@ -113,15 +113,23 @@ class ActiveTimingController extends StateNotifier<ActiveTimingState> {
   void _listenBleEvents() {
     _bleEventsSub?.cancel();
     _bleEventsSub = _bleService.events.listen((event) {
-      if (event == 'connected' || event == 'auth_unlocked') {
+      if (event == 'connected') {
         _scheduleDeviceRefresh(
           delay: const Duration(milliseconds: 150),
           createPresetIfUnmatched: true,
+          useInitialProbeCache: true,
+        );
+      } else if (event == 'auth_unlocked') {
+        _scheduleDeviceRefresh(
+          delay: const Duration(milliseconds: 150),
+          createPresetIfUnmatched: true,
+          useInitialProbeCache: false,
         );
       } else if (event == 'typing_finished' || event == 'emergency_stopped') {
         _scheduleDeviceRefresh(
           delay: const Duration(milliseconds: 200),
           createPresetIfUnmatched: false,
+          useInitialProbeCache: false,
         );
       }
     });
@@ -130,12 +138,14 @@ class ActiveTimingController extends StateNotifier<ActiveTimingState> {
   void _scheduleDeviceRefresh({
     required Duration delay,
     required bool createPresetIfUnmatched,
+    required bool useInitialProbeCache,
   }) {
     Future.delayed(delay, () async {
       if (_disposed || !_bleService.isConnected) return;
       await refreshFromDevice(
         silent: true,
         createPresetIfUnmatched: createPresetIfUnmatched,
+        useInitialProbeCache: useInitialProbeCache,
       );
     });
   }
@@ -145,6 +155,7 @@ class ActiveTimingController extends StateNotifier<ActiveTimingState> {
   Future<bool> refreshFromDevice({
     bool silent = false,
     bool createPresetIfUnmatched = true,
+    bool useInitialProbeCache = false,
   }) {
     final existing = _inFlightRefresh;
     if (existing != null) return existing;
@@ -152,6 +163,7 @@ class ActiveTimingController extends StateNotifier<ActiveTimingState> {
     final future = _refreshFromDeviceImpl(
       silent: silent,
       createPresetIfUnmatched: createPresetIfUnmatched,
+      useInitialProbeCache: useInitialProbeCache,
     );
     _inFlightRefresh = future;
     future.whenComplete(() {
@@ -165,12 +177,15 @@ class ActiveTimingController extends StateNotifier<ActiveTimingState> {
   Future<bool> _refreshFromDeviceImpl({
     required bool silent,
     required bool createPresetIfUnmatched,
+    required bool useInitialProbeCache,
   }) async {
     if (_disposed || !_bleService.isConnected) return false;
     final startEpoch = _mutationEpoch;
     if (!silent) state = state.copyWith(isSyncing: true);
     try {
-      final fetched = await _bleService.fetchTiming();
+      final fetched = await _bleService.fetchTiming(
+        useInitialProbeCache: useInitialProbeCache,
+      );
       if (_disposed || !_bleService.isConnected || _mutationEpoch != startEpoch) {
         return false;
       }

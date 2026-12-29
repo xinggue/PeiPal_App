@@ -530,7 +530,17 @@ void main() {
           final token = rxAccum.substring(s, e + 1);
           rxAccum = rxAccum.substring(e + 1);
 
-          if (token == '{AUTH?}') {
+          if (token == '{CFG?}') {
+            if (fwLock && !fwAuthed) {
+              onValue(utf8.encode('AUTH:REQUIRED\n'));
+            } else {
+              onValue(utf8.encode(
+                'CFG:tap_press_ms=20.0 tap_release_ms=20.0 alt_hold_ms=3.0 alt_digit_press=3.0 '
+                'alt_digit_release=3.0 alt_release_ms=3.0 ascii_gap_ms=20.0 cjk_gap_ms=3.0 '
+                'numlock_auto=1 alt_ascii=1 fence_auto=1 shake_auto=0 check_interval=15 input_mode=0\n',
+              ));
+            }
+          } else if (token == '{AUTH?}') {
             onValue(utf8.encode(
               'AUTH:STATUS:lock=${fwLock ? 1 : 0},init=${fwInit ? 1 : 0},authed=${fwAuthed ? 1 : 0},'
               'id=$fwChipId,salt=$fwSalt,nonce=$fwNonce,count=${fwKeys.length},max=8\n',
@@ -680,5 +690,112 @@ void main() {
         .read(activeTimingControllerProvider.notifier)
         .applyPreset(kBuiltInTimingPresets.first);
     expect(container.read(activeTimingControllerProvider).inputMode, KeyboardInputMode.linuxUnicode);
+  });
+
+  test('旧版固件（CFG 不含 input_mode）连接、回读参数与手动查询安全锁均绝不发送 {AUTH?}', () async {
+    final transport = _FakeBleTransport();
+    final ble = BleService(transport, const Duration(seconds: 60));
+    final settings = MockSettingsRepo();
+    final container = ProviderContainer(
+      overrides: [
+        settingsRepositoryProvider.overrideWithValue(settings),
+        bleServiceProvider.overrideWith((_) => ble),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await transport.close();
+    });
+
+    final written = <String>[];
+    var cfgQueries = 0;
+    transport.onConnect = (info, _, onValue) async {
+      final link = _FakeBleLink(info.remoteId)..onValue = onValue;
+      link.onWrite = (bytes) async {
+        final text = utf8.decode(bytes);
+        written.add(text);
+        if (text.contains('{CFG?}')) {
+          cfgQueries++;
+          // 旧版固件只回传到 check_interval，不含 input_mode=
+          onValue(utf8.encode(
+            'CFG:tap_press_ms=20.0 tap_release_ms=20.0 alt_hold_ms=2.0 alt_digit_press=2.0 '
+            'alt_digit_release=2.0 alt_release_ms=2.0 ascii_gap_ms=20.0 cjk_gap_ms=2.0 '
+            'numlock_auto=1 alt_ascii=1 fence_auto=1 shake_auto=0 check_interval=15\n',
+          ));
+        }
+      };
+      return link;
+    };
+
+    container.read(activeTimingControllerProvider);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(await ble.connectTo(device), isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+
+    // 手动再次查询安全锁状态，也绝不能发 {AUTH?}
+    final authStatus = await ble.queryAuthStatus();
+    expect(authStatus?.supported, isFalse);
+    expect(ble.isAuthSupported, isFalse);
+    expect(ble.isAuthLocked, isFalse);
+
+    // 建连仅发 1 次 {CFG?}，且全程 0 次发送任何 AUTH 指令
+    expect(cfgQueries, 1);
+    expect(written.join(), isNot(contains('{AUTH')));
+    expect(container.read(activeTimingControllerProvider).matchedPreset?.id, 'preset_fast');
+  });
+
+  test('新版已上锁固件：已注册设备建连收到 AUTH:REQUIRED 后静默无感解锁，不误发 auth_required', () async {
+    final transport = _FakeBleTransport();
+    const chipId = 'B1C2D3';
+    const devKey = '00112233445566778899aabbccddeeff';
+    const nonce = 'fedcba9876543210';
+    final store = MemoryBleAuthStore(clientId: 'client_reg_1');
+    await store.saveDeviceKey(chipId, devKey);
+    final ble = BleService(transport, const Duration(seconds: 60), store);
+    addTearDown(() async {
+      ble.dispose();
+      await transport.close();
+    });
+
+    final events = <String>[];
+    final sub = ble.events.listen(events.add);
+    addTearDown(sub.cancel);
+
+    var fwAuthed = false;
+    transport.onConnect = (info, _, onValue) async {
+      fwAuthed = false;
+      final link = _FakeBleLink(info.remoteId)..onValue = onValue;
+      link.onWrite = (bytes) async {
+        final text = utf8.decode(bytes);
+        if (text.contains('{CFG?}')) {
+          if (!fwAuthed) {
+            onValue(utf8.encode('AUTH:REQUIRED\n'));
+          } else {
+            onValue(utf8.encode(
+              'CFG:tap_press_ms=20.0 tap_release_ms=20.0 alt_hold_ms=3.0 alt_digit_press=3.0 '
+              'alt_digit_release=3.0 alt_release_ms=3.0 ascii_gap_ms=20.0 cjk_gap_ms=3.0 '
+              'numlock_auto=1 alt_ascii=1 fence_auto=1 shake_auto=0 check_interval=15 input_mode=6\n',
+            ));
+          }
+        } else if (text.contains('{AUTH?}')) {
+          onValue(utf8.encode(
+            'AUTH:STATUS:lock=1,init=1,authed=${fwAuthed ? 1 : 0},id=$chipId,salt=abcd,nonce=$nonce,count=1,max=8\n',
+          ));
+        } else if (text.contains('{AUTH:LOGIN:')) {
+          fwAuthed = true;
+          onValue(utf8.encode('AUTH:OK:LOGIN\n'));
+        }
+      };
+      return link;
+    };
+
+    expect(await ble.connectTo(device), isTrue);
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+
+    expect(ble.isAuthSupported, isTrue);
+    expect(ble.isAuthLocked, isFalse);
+    expect(events, contains('auth_unlocked'));
+    expect(events, isNot(contains('auth_required')));
   });
 }

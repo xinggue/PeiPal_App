@@ -314,6 +314,11 @@ class BleService extends ChangeNotifier {
   final StreamController<BleAuthVerifyProgress?> _verifyProgressController =
       StreamController.broadcast();
   KeyboardInputMode? _lastFetchedInputMode;
+  bool? _supportsAuthProtocol;
+  Future<void>? _capabilityProbeFuture;
+  bool _isProbingCapability = false;
+  Map<String, double>? _cachedInitialTiming;
+  bool _initialTimingConsumed = false;
 
   bool _disconnecting = false;
   int _connectEpoch = 0;
@@ -593,6 +598,11 @@ class BleService extends ChangeNotifier {
     _upsertKnownRemoteId(info.remoteId);
     _authStatus = null;
     _lastFetchedInputMode = null;
+    _supportsAuthProtocol = null;
+    _capabilityProbeFuture = null;
+    _isProbingCapability = false;
+    _cachedInitialTiming = null;
+    _initialTimingConsumed = false;
     _setVerifyProgress(null);
 
     _watchDevice(link);
@@ -635,6 +645,10 @@ class BleService extends ChangeNotifier {
 
   void _handlePassiveAuthLine(String line) {
     if (line == 'AUTH:REQUIRED') {
+      _supportsAuthProtocol = true;
+      // 能力探测阶段收到 AUTH:REQUIRED 属于正常分支：交由 _probeAndAutoAuth 完成无感登录，
+      // 避免已注册设备在自动解锁完成前误弹解锁提示。
+      if (_isProbingCapability) return;
       final cur = _authStatus;
       if (cur == null || !cur.isLocked) {
         _authStatus = (cur ??
@@ -687,8 +701,82 @@ class BleService extends ChangeNotifier {
     }
   }
 
+  /// 先发送所有固件均识别的无害探针 `{CFG?}` 识别新旧固件，避免向旧固件盲发 `{AUTH?}` 导致电脑误打出 `{AUTH?}`：
+  /// - 收到 `AUTH:REQUIRED`：确认新版已上锁固件 → 允许后续发 `{AUTH?}`；
+  /// - 收到 `CFG:...` 且含 `input_mode=`：确认新版未上锁固件 → 缓存时序并允许后续发 `{AUTH?}`；
+  /// - 收到 `CFG:...` 但不含 `input_mode=`（或超时）：确认旧版固件 → 标记不支持安全锁，绝不发 `{AUTH?}`。
+  Future<void> _ensureCapabilityProbed(BleLink link) {
+    if (_link != link) return Future.value();
+    if (_supportsAuthProtocol != null) return Future.value();
+    final existing = _capabilityProbeFuture;
+    if (existing != null) return existing;
+
+    final future = _runCapabilityProbe(link);
+    _capabilityProbeFuture = future;
+    future.whenComplete(() {
+      if (identical(_capabilityProbeFuture, future)) {
+        _capabilityProbeFuture = null;
+      }
+    });
+    return future;
+  }
+
+  Future<void> _runCapabilityProbe(BleLink link) async {
+    if (_link != link || !isConnected) return;
+    final completer = Completer<bool>();
+    late final StreamSubscription<String> sub;
+    Timer? timer;
+    void finish(bool supported) {
+      timer?.cancel();
+      if (!completer.isCompleted) completer.complete(supported);
+    }
+
+    _isProbingCapability = true;
+    sub = incoming.listen(
+      (l) {
+        if (l == 'AUTH:REQUIRED') {
+          finish(true);
+          return;
+        }
+        final parsedTiming = parseCfgEcho(l);
+        if (parsedTiming != null) {
+          _cachedInitialTiming = parsedTiming;
+          final mode = parseInputModeFromCfgEcho(l);
+          if (mode != null) _lastFetchedInputMode = mode;
+          finish(mode != null);
+        }
+      },
+      onDone: () => finish(false),
+      onError: (_, _) => finish(false),
+    );
+    timer = Timer(const Duration(milliseconds: 1200), () => finish(false));
+
+    try {
+      final ok = await sendCommand('{CFG?}', silentStatus: true);
+      if (!ok) finish(false);
+    } catch (_) {
+      finish(false);
+    }
+
+    final supported = await completer.future;
+    await sub.cancel();
+    timer.cancel();
+    _isProbingCapability = false;
+
+    if (_link != link) return;
+    _supportsAuthProtocol = supported;
+    if (!supported) {
+      _authStatus = const BleAuthStatus.unsupported();
+      notifyListeners();
+    }
+  }
+
   Future<void> _probeAndAutoAuth(BleLink expectedLink) async {
     if (_link != expectedLink || !isConnected) return;
+    await _ensureCapabilityProbed(expectedLink);
+    if (_link != expectedLink || !isConnected) return;
+    if (_supportsAuthProtocol != true) return;
+
     final status = await queryAuthStatus(
       timeout: const Duration(milliseconds: 1200),
       expectedLink: expectedLink,
@@ -871,6 +959,11 @@ class BleService extends ChangeNotifier {
     _connectedRssi = 0;
     _authStatus = null;
     _lastFetchedInputMode = null;
+    _supportsAuthProtocol = null;
+    _capabilityProbeFuture = null;
+    _isProbingCapability = false;
+    _cachedInitialTiming = null;
+    _initialTimingConsumed = false;
     _setVerifyProgress(null);
 
     _abortInFlightSends(reason);
@@ -900,6 +993,11 @@ class BleService extends ChangeNotifier {
     _connectedRssi = 0;
     _authStatus = null;
     _lastFetchedInputMode = null;
+    _supportsAuthProtocol = null;
+    _capabilityProbeFuture = null;
+    _isProbingCapability = false;
+    _cachedInitialTiming = null;
+    _initialTimingConsumed = false;
     _setVerifyProgress(null);
 
     _abortInFlightSends(reason);
@@ -1238,8 +1336,27 @@ class BleService extends ChangeNotifier {
   }
 
   /// 发 {CFG?} 并解析固件回执，返回当前参数；超时/未连接返回 null。
-  Future<Map<String, double>?> fetchTiming() async {
-    if (!isConnected) return null;
+  /// 当 [useInitialProbeCache] 为 true 时，优先复用连接初始探针已读回的 `{CFG?}` 结果，避免建连瞬间重复发两次 `{CFG?}`。
+  Future<Map<String, double>?> fetchTiming({
+    bool useInitialProbeCache = false,
+  }) async {
+    final link = _link;
+    if (!isConnected || link == null) return null;
+    final inFlightProbe = _capabilityProbeFuture;
+    if (inFlightProbe != null) {
+      await inFlightProbe;
+      if (_link != link || !isConnected) return null;
+      if (_cachedInitialTiming != null && !_initialTimingConsumed) {
+        _initialTimingConsumed = true;
+        return Map<String, double>.from(_cachedInitialTiming!);
+      }
+    } else if (useInitialProbeCache &&
+        _cachedInitialTiming != null &&
+        !_initialTimingConsumed) {
+      _initialTimingConsumed = true;
+      return Map<String, double>.from(_cachedInitialTiming!);
+    }
+    if (isAuthLocked) return null;
     final completer = Completer<Map<String, double>?>();
     StreamSubscription<String>? sub;
     Timer? timer;
@@ -1365,6 +1482,18 @@ class BleService extends ChangeNotifier {
   }) async {
     final link = expectedLink ?? _link;
     if (!isConnected || link == null || _link != link) return null;
+    // 先确保已完成无害 {CFG?} 能力探测；旧固件绝不发送 {AUTH?}，防止被当作文本敲进电脑
+    if (_supportsAuthProtocol == null) {
+      await _ensureCapabilityProbed(link);
+      if (_link != link || !isConnected) return null;
+    }
+    if (_supportsAuthProtocol != true) {
+      if (_authStatus == null || _authStatus!.supported) {
+        _authStatus = const BleAuthStatus.unsupported();
+        notifyListeners();
+      }
+      return _authStatus;
+    }
     final completer = Completer<BleAuthStatus?>();
     late final StreamSubscription<String> sub;
     Timer? timer;
