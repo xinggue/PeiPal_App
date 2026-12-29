@@ -332,20 +332,40 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('新建文书类型'), findsOneWidget);
 
-        // Fill document name and add a slot
+        // Fill document name and add a slot via the uniform "新增字段" card
         await tester.enterText(
           find.widgetWithText(TextField, '如：入院记录、门诊病历、出院小结…'),
           '出院小结',
         );
+        await tester.ensureVisible(find.text('新增字段'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('新增字段'));
+        await tester.pumpAndSettle();
         await tester.enterText(
-          find.widgetWithText(TextField, '输入字段名，一键添加文本字段…'),
+          find.widgetWithText(TextField, '如：主诉、现病史、过敏史…'),
           '出院诊断',
         );
-        await tester.tap(find.text('添加'));
+        await tester.tap(find.widgetWithText(TextButton, '保存'));
         await tester.pumpAndSettle();
 
-        // Save -> returns straight to wizard Step 1
+        // Save -> stays on TemplateEditorPage (now in edit mode) without popping
         await tester.tap(find.text('保存'));
+        await tester.pumpAndSettle();
+        expect(find.text('编辑文书类型'), findsOneWidget);
+        expect(templateRepo.items.length, 2);
+        // Wait for top toast to clear before tapping 保存 a second time
+        await tester.pump(const Duration(seconds: 3));
+        await tester.pumpAndSettle();
+
+        // Repeat save updates the same record instead of inserting a duplicate
+        await tester.tap(find.text('保存'));
+        await tester.pumpAndSettle();
+        expect(templateRepo.items.length, 2);
+        await tester.pump(const Duration(seconds: 4));
+        await tester.pumpAndSettle();
+
+        // Navigate back -> returns cleanly to wizard Step 1 without unsaved prompt
+        await tester.tap(find.byTooltip('Back'));
         await tester.pumpAndSettle();
 
         // Newly created template is visible, tagged 新增, and auto-selected with fields expanded
@@ -370,12 +390,28 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('新建内容模板'), findsOneWidget);
 
-        // Fill content template name and save
+        // Fill content template name and save -> stays on page, switches to edit mode
         await tester.enterText(
           find.byType(TextField).first,
           '冠心病出院',
         );
         await tester.tap(find.text('保存'));
+        await tester.pumpAndSettle();
+        expect(find.text('编辑内容模板'), findsOneWidget);
+        final createdStructId = templateRepo.items.last.id;
+        expect(ctRepo.byStructure[createdStructId]?.length, 1);
+        await tester.pump(const Duration(seconds: 3));
+        await tester.pumpAndSettle();
+
+        // Repeat save updates instead of inserting a duplicate
+        await tester.tap(find.text('保存'));
+        await tester.pumpAndSettle();
+        expect(ctRepo.byStructure[createdStructId]?.length, 1);
+        await tester.pump(const Duration(seconds: 4));
+        await tester.pumpAndSettle();
+
+        // Navigate back -> returns cleanly to Step 2
+        await tester.tap(find.byTooltip('Back'));
         await tester.pumpAndSettle();
 
         // Returns to Step 2: shows "冠心病出院" with 新增 badge and auto-selected!

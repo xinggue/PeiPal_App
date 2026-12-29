@@ -55,8 +55,8 @@ class TemplateEditorPage extends ConsumerStatefulWidget {
 
 class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
   late TextEditingController _nameCtrl;
-  late TextEditingController _quickAddCtrl;
   String _version = '1.0';
+  String? _activeTemplateId;
 
   List<TemplateSlot> _slots = [];
   PipelineGraph? _pipeline;
@@ -70,6 +70,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
   bool _lastDirty = false;
   bool _selectMode = false;
   final Set<int> _selectedSlots = {};
+  String? _focusedSlotKey;
 
   /// Only used in read-only preview mode (e.g. Hub preview) to honor `initialTabIndex`.
   late int _previewTab;
@@ -127,7 +128,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
   void initState() {
     super.initState();
     _previewTab = widget.initialTabIndex.clamp(0, 2);
-    _quickAddCtrl = TextEditingController();
+    _activeTemplateId = widget.templateId;
 
     final preview = widget.previewTemplate;
     if (preview != null) {
@@ -141,7 +142,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
       _loaded = true;
     } else {
       _nameCtrl = TextEditingController()..addListener(_onTextChanged);
-      _isNew = widget.templateId == null;
+      _isNew = _activeTemplateId == null;
       _aiSession = StructureAiSessionController(
         ref: ref,
         getDocName: () => _nameCtrl.text.trim(),
@@ -189,7 +190,6 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
     _aiSession?.dispose();
     _nameCtrl.removeListener(_onTextChanged);
     _nameCtrl.dispose();
-    _quickAddCtrl.dispose();
     super.dispose();
   }
 
@@ -215,7 +215,10 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
     });
   }
 
-  Future<bool> _save({bool popOnSuccess = true}) async {
+  Future<bool> _save({
+    bool popOnSuccess = false,
+    bool showSavedToast = true,
+  }) async {
     if (_isSaving) return false;
     if (_nameCtrl.text.trim().isEmpty) {
       showAppToast(context, '请输入文书名称');
@@ -227,7 +230,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
       final cleanGraph = (_pipeline ?? PipelineGraph()).deepCopy()
         ..pruneDeletedSlots({for (final s in _slots) s.key});
       final template = Template(
-        id: _isNew ? null : widget.templateId,
+        id: _isNew ? null : _activeTemplateId,
         name: _nameCtrl.text.trim(),
         version: _version,
         slots: List.from(_slots),
@@ -245,9 +248,14 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
 
       ref.invalidate(templatesProvider);
       if (mounted) {
-        _pipeline = cleanGraph;
-        _initialSnapshot = _computeSnapshot();
-        _lastDirty = false;
+        setState(() {
+          _activeTemplateId = template.id;
+          _createdAt = template.createdAt;
+          _isNew = false;
+          _pipeline = cleanGraph;
+          _initialSnapshot = _computeSnapshot();
+          _lastDirty = false;
+        });
         if (popOnSuccess) {
           final nav = Navigator.of(context);
           if (nav.canPop()) {
@@ -255,6 +263,8 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
           } else if (context.canPop()) {
             context.pop(template.id);
           }
+        } else if (showSavedToast) {
+          showAppToast(context, '已保存');
         }
       }
       return true;
@@ -265,46 +275,16 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
     }
   }
 
-  void _quickAddSlot() {
-    final name = _quickAddCtrl.text.trim();
-    if (name.isEmpty) return;
-    final existing = _slots.map((s) => s.key).toSet();
-    var key = name;
-    var n = 2;
-    while (existing.contains(key)) {
-      key = '${name}_$n';
-      n++;
-    }
-    setState(() {
-      _slots.add(
-        TemplateSlot(
-          key: key,
-          label: name,
-          type: SlotType.text,
-          order: _slots.length,
-        ),
-      );
-      _quickAddCtrl.clear();
-    });
-  }
-
-  void _addSlotWithSheet() {
-    final prefill = _quickAddCtrl.text.trim();
+  void _insertSlotAt(int insertIndex) {
+    final safeIndex = insertIndex.clamp(0, _slots.length);
     SlotEditorSheet.show(
       context: context,
-      initialSlot: prefill.isEmpty
-          ? null
-          : TemplateSlot(
-              key: '',
-              label: prefill,
-              type: SlotType.text,
-              order: _slots.length,
-            ),
       existingSlots: _slots,
       onSave: (newSlot) {
         setState(() {
-          _slots.add(newSlot.copyWith(order: _slots.length));
-          _quickAddCtrl.clear();
+          _slots.insert(safeIndex, newSlot);
+          _reindexSlots();
+          _focusedSlotKey = newSlot.key;
         });
       },
     );
@@ -319,15 +299,90 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
       onSave: (updated) {
         setState(() {
           _slots[index] = updated.copyWith(order: index);
+          if (_focusedSlotKey == slot.key) {
+            _focusedSlotKey = updated.key;
+          }
         });
       },
       onDelete: () {
         setState(() {
-          _slots.removeAt(index);
+          final removed = _slots.removeAt(index);
+          if (_focusedSlotKey == removed.key) {
+            _focusedSlotKey = null;
+          }
           _reindexSlots();
           _pipeline?.pruneDeletedSlots({for (final s in _slots) s.key});
         });
       },
+    );
+  }
+
+  void _openSlotActionMenu(int index) {
+    final slot = _slots[index];
+    showAppSheet<void>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+              child: Text(
+                '${index + 1}. ${slot.label}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.edit_outlined),
+              title: const Text('编辑字段'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _editSlot(index);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.copy_outlined),
+              title: const Text('复制此字段'),
+              onTap: () {
+                Navigator.pop(ctx);
+                setState(() {
+                  final copy = slot.copyWith(
+                    key: _uniqueKey(slot.key),
+                    label: '${slot.label} (副本)',
+                  );
+                  _slots.insert(index + 1, copy);
+                  _reindexSlots();
+                  _focusedSlotKey = copy.key;
+                });
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline, color: Colors.red),
+              title: const Text('删除此字段', style: TextStyle(color: Colors.red)),
+              onTap: () {
+                Navigator.pop(ctx);
+                setState(() {
+                  final removed = _slots.removeAt(index);
+                  if (_focusedSlotKey == removed.key) {
+                    _focusedSlotKey = null;
+                  }
+                  _reindexSlots();
+                  _pipeline?.pruneDeletedSlots({for (final s in _slots) s.key});
+                });
+              },
+            ),
+            const SizedBox(height: 6),
+          ],
+        ),
+      ),
     );
   }
 
@@ -350,7 +405,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
 
   Template _buildCurrentTemplate() {
     return Template(
-      id: widget.templateId,
+      id: _activeTemplateId,
       name: _nameCtrl.text.trim().isEmpty ? '未命名' : _nameCtrl.text.trim(),
       version: _version,
       slots: List.from(_slots),
@@ -429,7 +484,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
   }
 
   void _openLinkedContentTemplatesSheet(List<ContentTemplate> linked) {
-    final sid = widget.templateId;
+    final sid = _activeTemplateId;
     if (sid == null) return;
     showAppSheet<void>(
       context: context,
@@ -576,9 +631,9 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
     final catalogNameById = {for (final c in catalogs) c.id: c.name};
     final linkedContentTemplates = (!widget.isReadOnly &&
             !_isNew &&
-            widget.templateId != null)
+            _activeTemplateId != null)
         ? (ref
-                .watch(contentTemplatesProvider(widget.templateId!))
+                .watch(contentTemplatesProvider(_activeTemplateId!))
                 .valueOrNull ??
             const <ContentTemplate>[])
         : const <ContentTemplate>[];
@@ -602,7 +657,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
       hasUnsavedChanges: dirty,
       isBusy: _isSaving,
       content: '当前文书类型修改尚未保存，离开将会丢失修改。',
-      onSave: () => _save(popOnSuccess: false),
+      onSave: () => _save(popOnSuccess: false, showSavedToast: false),
       child: Scaffold(
         appBar: AppBar(
           title: Text(titleText),
@@ -815,6 +870,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                             onPressed: () => setState(() {
                               _selectMode = !_selectMode;
                               _selectedSlots.clear();
+                              if (_selectMode) _focusedSlotKey = null;
                             }),
                             child: Text(
                               _selectMode ? '取消多选' : '多选复制',
@@ -827,24 +883,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                   const SizedBox(height: 6),
 
                   // 5. Pure-White Individual Reorderable Field Cards
-                  if (_slots.isEmpty)
-                    Container(
-                      padding: const EdgeInsets.fromLTRB(16, 26, 16, 24),
-                      decoration: BoxDecoration(
-                        color: pureCardBg,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: cardBorderColor),
-                      ),
-                      child: Text(
-                        '暂无字段，可在下方直接输入添加，或点击上方 AI 字段助手批量提取',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          color: cs.onSurfaceVariant,
-                        ),
-                      ),
-                    )
-                  else
+                  if (_slots.isNotEmpty)
                     ReorderableListView.builder(
                       shrinkWrap: true,
                       physics: const NeverScrollableScrollPhysics(),
@@ -871,88 +910,83 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
                         borderColor: cardBorderColor,
                       ),
                     ),
-                  const SizedBox(height: 4),
 
-                  // 6. Pure-White Compact Inline Quick-Add Card
-                  Container(
-                    padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
-                    decoration: BoxDecoration(
-                      color: pureCardBg,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: cardBorderColor),
-                    ),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _quickAddCtrl,
-                            textInputAction: TextInputAction.done,
-                            onSubmitted: (_) => _quickAddSlot(),
-                            style: const TextStyle(fontSize: 14),
-                            decoration: InputDecoration(
-                              hintText: '输入字段名，一键添加文本字段…',
-                              hintStyle: TextStyle(
-                                fontSize: 13.5,
-                                color: cs.onSurfaceVariant
-                                    .withValues(alpha: 0.55),
-                              ),
-                              filled: true,
-                              fillColor: pureCardBg,
-                              isDense: true,
-                              contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 11,
-                                vertical: 9,
-                              ),
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(9),
-                                borderSide: BorderSide(
-                                  color: cs.outlineVariant
-                                      .withValues(alpha: 0.55),
-                                ),
-                              ),
-                              enabledBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(9),
-                                borderSide: BorderSide(
-                                  color: cs.outlineVariant
-                                      .withValues(alpha: 0.55),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        IconButton(
-                          tooltip: '详细配置新字段',
-                          icon: Icon(
-                            Icons.tune_rounded,
-                            size: 20,
-                            color: cs.onSurfaceVariant,
-                          ),
-                          visualDensity: VisualDensity.compact,
-                          onPressed: _addSlotWithSheet,
-                        ),
-                        FilledButton(
-                          style: FilledButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 10,
-                            ),
-                          ),
-                          onPressed: _quickAddSlot,
-                          child: const Text(
-                            '添加',
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
+                  // 6. Uniform "新增字段" Card matching the field cards above
+                  _buildAddFieldCard(
+                    cs,
+                    pureCardBg: pureCardBg,
+                    borderColor: cardBorderColor,
                   ),
                 ],
               ),
+      ),
+    );
+  }
+
+  Widget _buildInsertPlusButton({
+    required String tooltip,
+    required VoidCallback onPressed,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Center(
+        child: SizedBox(
+          width: 28,
+          height: 28,
+          child: IconButton.filled(
+            padding: EdgeInsets.zero,
+            icon: const Icon(Icons.add, size: 16),
+            tooltip: tooltip,
+            onPressed: onPressed,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAddFieldCard(
+    ColorScheme cs, {
+    required Color pureCardBg,
+    required Color borderColor,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 1, bottom: 5),
+      child: Material(
+        color: pureCardBg,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(11),
+          side: BorderSide(color: borderColor),
+        ),
+        child: InkWell(
+          onTap: () => _insertSlotAt(_slots.length),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+            child: Row(
+              children: [
+                Container(
+                  width: 26,
+                  height: 26,
+                  decoration: BoxDecoration(
+                    color: cs.primaryContainer.withValues(alpha: 0.75),
+                    shape: BoxShape.circle,
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(Icons.add, size: 16, color: cs.primary),
+                ),
+                const SizedBox(width: 10),
+                Text(
+                  '新增字段',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w500,
+                    color: cs.primary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -1019,6 +1053,7 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
   }) {
     final slot = _slots[index];
     final isSelected = _selectedSlots.contains(index);
+    final isFocused = !_selectMode && _focusedSlotKey == slot.key;
     final tags = buildSlotDisplayTags(
       slot: slot,
       allSlots: _slots,
@@ -1028,108 +1063,143 @@ class _TemplateEditorPageState extends ConsumerState<TemplateEditorPage> {
     return Padding(
       key: ValueKey(slot.key),
       padding: const EdgeInsets.only(bottom: 5),
-      child: Material(
-        color: isSelected
-            ? cs.primaryContainer.withValues(alpha: 0.25)
-            : pureCardBg,
-        clipBehavior: Clip.antiAlias,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(11),
-          side: BorderSide(
-            color: isSelected
-                ? cs.primary.withValues(alpha: 0.55)
-                : borderColor,
-          ),
-        ),
-        child: InkWell(
-          onTap: () {
-            if (_selectMode) {
-              setState(() {
-                if (!_selectedSlots.remove(index)) {
-                  _selectedSlots.add(index);
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (isFocused)
+            _buildInsertPlusButton(
+              tooltip: '在此字段之前新建字段',
+              onPressed: () => _insertSlotAt(index),
+            ),
+          Material(
+            color: (isSelected || isFocused)
+                ? cs.primaryContainer.withValues(alpha: 0.22)
+                : pureCardBg,
+            clipBehavior: Clip.antiAlias,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(11),
+              side: BorderSide(
+                color: (isSelected || isFocused)
+                    ? cs.primary.withValues(alpha: isFocused ? 0.85 : 0.55)
+                    : borderColor,
+                width: isFocused ? 1.5 : 1,
+              ),
+            ),
+            child: InkWell(
+              onTap: () {
+                if (_selectMode) {
+                  setState(() {
+                    if (!_selectedSlots.remove(index)) {
+                      _selectedSlots.add(index);
+                    }
+                  });
+                } else {
+                  setState(() {
+                    _focusedSlotKey = isFocused ? null : slot.key;
+                  });
                 }
-              });
-            } else {
-              _editSlot(index);
-            }
-          },
-          onLongPress: () {
-            setState(() {
-              _selectMode = true;
-              _selectedSlots.add(index);
-            });
-          },
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
-            child: Row(
-              children: [
-                if (_selectMode)
-                  SizedBox(
-                    width: 28,
-                    height: 24,
-                    child: Checkbox(
-                      value: isSelected,
-                      visualDensity: VisualDensity.compact,
-                      onChanged: (_) {
-                        setState(() {
-                          if (!_selectedSlots.remove(index)) {
-                            _selectedSlots.add(index);
-                          }
-                        });
-                      },
-                    ),
-                  )
-                else
-                  Container(
-                    width: 26,
-                    height: 26,
-                    decoration: BoxDecoration(
-                      color: cs.secondaryContainer.withValues(alpha: 0.8),
-                      shape: BoxShape.circle,
-                    ),
-                    alignment: Alignment.center,
-                    child: Text(
-                      '${index + 1}',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: cs.onSecondaryContainer,
-                      ),
-                    ),
-                  ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Wrap(
-                    spacing: 6,
-                    runSpacing: 4,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Text(
-                        slot.label,
-                        style: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w500,
+              },
+              onLongPress: () {
+                setState(() {
+                  _selectMode = true;
+                  _focusedSlotKey = null;
+                  _selectedSlots.add(index);
+                });
+              },
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+                child: Row(
+                  children: [
+                    if (_selectMode)
+                      SizedBox(
+                        width: 28,
+                        height: 24,
+                        child: Checkbox(
+                          value: isSelected,
+                          visualDensity: VisualDensity.compact,
+                          onChanged: (_) {
+                            setState(() {
+                              if (!_selectedSlots.remove(index)) {
+                                _selectedSlots.add(index);
+                              }
+                            });
+                          },
+                        ),
+                      )
+                    else
+                      Container(
+                        width: 26,
+                        height: 26,
+                        decoration: BoxDecoration(
+                          color: isFocused
+                              ? cs.primary
+                              : cs.secondaryContainer.withValues(alpha: 0.8),
+                          shape: BoxShape.circle,
+                        ),
+                        alignment: Alignment.center,
+                        child: Text(
+                          '${index + 1}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: isFocused
+                                ? cs.onPrimary
+                                : cs.onSecondaryContainer,
+                          ),
                         ),
                       ),
-                      for (final t in tags) _buildMicroTag(cs, t),
-                    ],
-                  ),
-                ),
-                ReorderableDragStartListener(
-                  index: index,
-                  child: Padding(
-                    padding: const EdgeInsets.all(5),
-                    child: Icon(
-                      Icons.drag_handle_rounded,
-                      size: 20,
-                      color: cs.onSurfaceVariant.withValues(alpha: 0.55),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            slot.label,
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                          for (final t in tags) _buildMicroTag(cs, t),
+                        ],
+                      ),
                     ),
-                  ),
+                    if (isFocused)
+                      SizedBox(
+                        width: 32,
+                        height: 32,
+                        child: IconButton(
+                          padding: EdgeInsets.zero,
+                          icon: const Icon(Icons.more_vert, size: 20),
+                          tooltip: '字段操作',
+                          onPressed: () => _openSlotActionMenu(index),
+                        ),
+                      ),
+                    ReorderableDragStartListener(
+                      index: index,
+                      child: Padding(
+                        padding: const EdgeInsets.all(5),
+                        child: Icon(
+                          Icons.drag_handle_rounded,
+                          size: 20,
+                          color: cs.onSurfaceVariant.withValues(alpha: 0.55),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
-        ),
+          if (isFocused)
+            _buildInsertPlusButton(
+              tooltip: '在此字段之后新建字段',
+              onPressed: () => _insertSlotAt(index + 1),
+            ),
+        ],
       ),
     );
   }

@@ -1,7 +1,10 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 
 import '../../../domain/models/template.dart';
 import '../../../domain/models/typing_profile.dart';
+import '../../widgets/common/unsaved_changes_guard.dart';
 import 'typing_flow_tab.dart';
 
 /// Full-screen subpage for configuring a document type's [TypingProfile]s
@@ -28,6 +31,35 @@ class TypingFlowPage extends StatefulWidget {
 
 class _TypingFlowPageState extends State<TypingFlowPage> {
   late List<TypingProfile> _profiles;
+  late String _initialSnapshot;
+
+  static dynamic _stripIds(dynamic value) {
+    if (value is Map) {
+      return {
+        for (final entry in value.entries)
+          if (entry.key != 'id') entry.key: _stripIds(entry.value),
+      };
+    }
+    if (value is List) {
+      return value.map(_stripIds).toList();
+    }
+    return value;
+  }
+
+  String _computeSnapshot(List<TypingProfile> profiles) {
+    final normalized = profiles.map((p) {
+      final blocks = (p.blocks.isEmpty && widget.slots.isNotEmpty)
+          ? p.effectiveBlocks(widget.slots)
+          : p.blocks;
+      return {
+        'name': p.name,
+        'postKeySettleMs': p.postKeySettleMs,
+        'keyComboHoldMs': p.keyComboHoldMs,
+        'blocks': blocks.map((b) => _stripIds(b.toJson())).toList(),
+      };
+    }).toList();
+    return jsonEncode(normalized);
+  }
 
   @override
   void initState() {
@@ -38,7 +70,11 @@ class _TypingFlowPageState extends State<TypingFlowPage> {
     if (_profiles.isEmpty) {
       _profiles = [TypingProfile(name: '默认')];
     }
+    _initialSnapshot = _computeSnapshot(_profiles);
   }
+
+  bool get _hasUnsavedChanges =>
+      !widget.readOnly && _computeSnapshot(_profiles) != _initialSnapshot;
 
   void _finish() {
     Navigator.pop(context, _profiles);
@@ -49,12 +85,12 @@ class _TypingFlowPageState extends State<TypingFlowPage> {
     final title = widget.templateName.trim().isEmpty
         ? '输入流程'
         : '输入流程 · ${widget.templateName.trim()}';
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) {
-          Navigator.pop(context, widget.readOnly ? null : _profiles);
-        }
+    return UnsavedChangesGuard(
+      hasUnsavedChanges: _hasUnsavedChanges,
+      content: '当前输入流程修改尚未保存，离开将会丢失修改。',
+      onSave: () async {
+        Navigator.of(context).pop(_profiles);
+        return false;
       },
       child: Scaffold(
         appBar: AppBar(

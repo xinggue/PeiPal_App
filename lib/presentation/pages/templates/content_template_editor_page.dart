@@ -282,7 +282,10 @@ class _ContentTemplateEditorPageState
   String? _initialSnapshot;
   bool _lastDirty = false;
 
-  bool get _isEditing => widget.contentTemplateId != null;
+  String? get _activeContentTemplateId =>
+      _existing?.id ?? widget.contentTemplateId;
+
+  bool get _isEditing => _activeContentTemplateId != null;
 
   String _computeSnapshot() {
     final sortedKeys = _fieldCtrls.keys.toList()..sort();
@@ -851,13 +854,14 @@ class _ContentTemplateEditorPageState
       builder: (_) => TemplateDryRunSheet(
         structureTemplate: _structure!,
         draftContentTemplate: _buildDraftContentTemplate(),
-        savedContentTemplateId: _isEditing ? widget.contentTemplateId : null,
+        savedContentTemplateId: _isEditing ? _activeContentTemplateId : null,
       ),
     );
   }
 
   Future<void> _openLinkedRecordsSheet() async {
-    if (_structure == null || !_isEditing || widget.contentTemplateId == null) {
+    final activeId = _activeContentTemplateId;
+    if (_structure == null || !_isEditing || activeId == null) {
       return;
     }
     await showModalBottomSheet<void>(
@@ -866,7 +870,7 @@ class _ContentTemplateEditorPageState
       useSafeArea: true,
       builder: (_) => TemplateLinkedRecordsSheet(
         structureTemplate: _structure!,
-        contentTemplateId: widget.contentTemplateId!,
+        contentTemplateId: activeId,
         draftContentTemplate: _buildDraftContentTemplate(),
         allowDryRun: !widget.isReadOnly && !ref.read(isChinaAiRestrictedProvider),
       ),
@@ -902,7 +906,10 @@ class _ContentTemplateEditorPageState
     return slots;
   }
 
-  Future<bool> _save({bool popOnSuccess = true}) async {
+  Future<bool> _save({
+    bool popOnSuccess = false,
+    bool showSavedToast = true,
+  }) async {
     if (_isSaving || _structure == null) return false;
     final name = _nameCtrl.text.trim();
     if (name.isEmpty) {
@@ -914,7 +921,7 @@ class _ContentTemplateEditorPageState
     try {
       final slots = _buildSlotContentMap();
       final ct = ContentTemplate(
-        id: _existing?.id,
+        id: _activeContentTemplateId,
         structureTemplateId: widget.structureTemplateId,
         name: name,
         globalGuidance: _globalGuidanceCtrl.text.trim(),
@@ -932,8 +939,11 @@ class _ContentTemplateEditorPageState
 
       ref.invalidate(contentTemplatesProvider(widget.structureTemplateId));
       if (mounted) {
-        _initialSnapshot = _computeSnapshot();
-        _lastDirty = false;
+        setState(() {
+          _existing = ct;
+          _initialSnapshot = _computeSnapshot();
+          _lastDirty = false;
+        });
         if (popOnSuccess) {
           final nav = Navigator.of(context);
           if (nav.canPop()) {
@@ -941,6 +951,8 @@ class _ContentTemplateEditorPageState
           } else if (context.canPop()) {
             context.pop(ct.id);
           }
+        } else if (showSavedToast) {
+          showAppToast(context, '已保存');
         }
       }
       return true;
@@ -1047,10 +1059,10 @@ class _ContentTemplateEditorPageState
 
     ref.watch(catalogsProvider);
     final isAiRestricted = ref.watch(isChinaAiRestrictedProvider);
-    final linkedRecords = _isEditing
+    final activeCtId = _activeContentTemplateId;
+    final linkedRecords = (_isEditing && activeCtId != null)
         ? ref
-                .watch(recordsByContentTemplateProvider(
-                    widget.contentTemplateId!))
+                .watch(recordsByContentTemplateProvider(activeCtId))
                 .valueOrNull ??
             const []
         : const [];
@@ -1084,7 +1096,7 @@ class _ContentTemplateEditorPageState
       hasUnsavedChanges: dirty,
       isBusy: _isSaving,
       content: '当前内容模板修改尚未保存，离开将会丢失修改。',
-      onSave: () => _save(popOnSuccess: false),
+      onSave: () => _save(popOnSuccess: false, showSavedToast: false),
       child: Scaffold(
         appBar: AppBar(
           title: Text(titleText),

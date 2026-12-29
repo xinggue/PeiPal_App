@@ -198,65 +198,135 @@ void main() {
   });
 
   group('TemplateEditorPage widget flows', () {
-    testWidgets('inline quick-add appends text field without modal and opens ComfyUI subpage',
-        (tester) async {
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            catalogsProvider.overrideWith(
-              (ref) async => const <CatalogDefinition>[],
+    testWidgets(
+      'brick-style field list: bottom 新增字段 card, tap-to-focus +/- insert & ⋮ menu, and ComfyUI unsaved exit guard',
+      (tester) async {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              catalogsProvider.overrideWith(
+                (ref) async => const <CatalogDefinition>[],
+              ),
+              isChinaAiRestrictedProvider.overrideWith((ref) => false),
+            ],
+            child: const MaterialApp(
+              home: TemplateEditorPage(),
             ),
-            isChinaAiRestrictedProvider.overrideWith((ref) => false),
-          ],
-          child: const MaterialApp(
-            home: TemplateEditorPage(),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
 
-      expect(find.text('AI 字段助手'), findsOneWidget);
-      expect(find.text('解析流程'), findsOneWidget);
-      expect(find.text('输入流程'), findsOneWidget);
-      expect(find.text('字段列表 (0)'), findsOneWidget);
+        expect(find.text('AI 字段助手'), findsOneWidget);
+        expect(find.text('解析流程'), findsOneWidget);
+        expect(find.text('输入流程'), findsOneWidget);
+        expect(find.text('字段列表 (0)'), findsOneWidget);
+        expect(find.text('新增字段'), findsOneWidget);
 
-      // Quick-add a field inline
-      final quickField = find.widgetWithText(
-        TextField,
-        '输入字段名，一键添加文本字段…',
-      );
-      await tester.ensureVisible(quickField);
-      await tester.enterText(quickField, '主诉');
-      await tester.tap(find.text('添加'));
-      await tester.pumpAndSettle();
+        // Tap bottom "新增字段" card -> opens SlotEditorSheet -> adds "现病史"
+        await tester.ensureVisible(find.text('新增字段'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('新增字段'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.widgetWithText(TextField, '如：主诉、现病史、过敏史…'),
+          '现病史',
+        );
+        await tester.tap(find.widgetWithText(TextButton, '保存'));
+        await tester.pumpAndSettle();
 
-      expect(find.text('字段列表 (1)'), findsOneWidget);
-      expect(find.text('主诉'), findsOneWidget);
+        expect(find.text('字段列表 (1)'), findsOneWidget);
+        expect(find.text('现病史'), findsOneWidget);
 
-      // Open ComfyUI pipeline subpage
-      await tester.drag(find.byType(ListView).first, const Offset(0, 300));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('解析流程'));
-      await tester.pumpAndSettle();
+        // Newly added field is focused: top '+' / bottom '+' / '⋮' appear
+        expect(find.byTooltip('在此字段之前新建字段'), findsOneWidget);
+        expect(find.byTooltip('在此字段之后新建字段'), findsOneWidget);
+        expect(find.byTooltip('字段操作'), findsOneWidget);
 
-      expect(find.text('自动排布'), findsOneWidget);
-      // Bottom topological footer is intentionally hidden
-      expect(find.textContaining('拓扑序：'), findsNothing);
+        // Tap top '+' to insert "主诉" BEFORE "现病史"
+        await tester.tap(find.byTooltip('在此字段之前新建字段'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.widgetWithText(TextField, '如：主诉、现病史、过敏史…'),
+          '主诉',
+        );
+        await tester.tap(find.widgetWithText(TextButton, '保存'));
+        await tester.pumpAndSettle();
 
-      // Long-pressing a node opens the intuitive context menu
-      await tester.longPress(find.text('主诉').first);
-      await tester.pumpAndSettle();
-      expect(find.text('编辑节点'), findsOneWidget);
-      expect(find.text('从此处连线'), findsOneWidget);
-      expect(find.text('删除节点'), findsOneWidget);
-      Navigator.of(tester.element(find.text('编辑节点'))).pop();
-      await tester.pumpAndSettle();
+        expect(find.text('字段列表 (2)'), findsOneWidget);
+        // "主诉" is placed above "现病史"
+        expect(
+          tester.getTopLeft(find.text('主诉')).dy,
+          lessThan(tester.getTopLeft(find.text('现病史')).dy),
+        );
 
-      // Return to main page cleanly
-      await tester.tap(find.text('完成'));
-      await tester.pumpAndSettle();
-      expect(find.text('新建文书类型'), findsOneWidget);
-    });
+        // Tap bottom '+' on focused "主诉" to insert "查体" right after it
+        await tester.tap(find.byTooltip('在此字段之后新建字段'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.widgetWithText(TextField, '如：主诉、现病史、过敏史…'),
+          '查体',
+        );
+        await tester.tap(find.widgetWithText(TextButton, '保存'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('字段列表 (3)'), findsOneWidget);
+        expect(
+          tester.getTopLeft(find.text('主诉')).dy,
+          lessThan(tester.getTopLeft(find.text('查体')).dy),
+        );
+        expect(
+          tester.getTopLeft(find.text('查体')).dy,
+          lessThan(tester.getTopLeft(find.text('现病史')).dy),
+        );
+
+        // Tap ⋮ menu on focused "查体" -> tap "编辑字段" -> opens SlotEditorSheet
+        await tester.tap(find.byTooltip('字段操作'));
+        await tester.pumpAndSettle();
+        expect(find.text('编辑字段'), findsOneWidget);
+        expect(find.text('复制此字段'), findsOneWidget);
+        expect(find.text('删除此字段'), findsOneWidget);
+        await tester.tap(find.text('编辑字段'));
+        await tester.pumpAndSettle();
+        expect(find.text('编辑字段'), findsOneWidget);
+        await tester.tap(find.widgetWithText(TextButton, '保存'));
+        await tester.pumpAndSettle();
+
+        // Open ComfyUI pipeline subpage
+        await tester.drag(find.byType(ListView).first, const Offset(0, 400));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('解析流程'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('自动排布'), findsOneWidget);
+        expect(find.textContaining('拓扑序：'), findsNothing);
+
+        // Long-press a node and delete it -> makes pipeline dirty
+        await tester.longPress(find.text('主诉').first);
+        await tester.pumpAndSettle();
+        expect(find.text('编辑节点'), findsOneWidget);
+        expect(find.text('从此处连线'), findsOneWidget);
+        expect(find.text('删除节点'), findsOneWidget);
+        await tester.tap(find.text('删除节点'));
+        await tester.pumpAndSettle();
+
+        // Pressing Back without tapping 完成 triggers UnsavedChangesGuard
+        await tester.tap(find.byTooltip('Back'));
+        await tester.pumpAndSettle();
+        expect(find.text('有未保存的修改'), findsOneWidget);
+        expect(find.text('放弃修改'), findsOneWidget);
+        expect(find.text('保存并退出'), findsOneWidget);
+
+        // Choose "继续编辑" stays on pipeline page
+        await tester.tap(find.text('继续编辑'));
+        await tester.pumpAndSettle();
+        expect(find.text('自动排布'), findsOneWidget);
+
+        // Tap "完成" pops cleanly without showing the guard dialog
+        await tester.tap(find.text('完成'));
+        await tester.pumpAndSettle();
+        expect(find.text('新建文书类型'), findsOneWidget);
+      },
+    );
 
     testWidgets('read-only Hub preview honors initialTabIndex for pipeline',
         (tester) async {

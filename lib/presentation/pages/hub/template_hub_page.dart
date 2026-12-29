@@ -1237,6 +1237,10 @@ class _HubDetailSheetState extends ConsumerState<HubDetailSheet> {
       );
     }
     if (target == null || !mounted) return;
+    final ctRepo = ref.read(contentTemplateRepositoryProvider);
+    final beforeIds =
+        (await ctRepo.getByStructure(target.id)).map((c) => c.id).toSet();
+    if (!mounted) return;
     final savedId = await Navigator.push<Object?>(
       context,
       MaterialPageRoute(
@@ -1247,7 +1251,11 @@ class _HubDetailSheetState extends ConsumerState<HubDetailSheet> {
         ),
       ),
     );
-    if (savedId != null && widget.popOnImport && mounted) {
+    if (!mounted) return;
+    final afterIds =
+        (await ctRepo.getByStructure(target.id)).map((c) => c.id).toSet();
+    final didSave = savedId != null || afterIds.difference(beforeIds).isNotEmpty;
+    if (didSave && widget.popOnImport && mounted) {
       Navigator.pop(context, true);
     }
   }
