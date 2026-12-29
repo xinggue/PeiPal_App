@@ -837,7 +837,7 @@ class AppFontScaleNotifier extends StateNotifier<double> {
   }
 }
 
-// ---- 会话设置：生成后附带 AI 建议与提醒（默认开启）及留言提示词 ----
+// ---- 会话设置：生成后附带 AI 建议与提醒（默认关闭）及留言提示词 ----
 
 const String kAiFeedbackEnabledSettingKey = 'ai_feedback_enabled';
 const String kAiFeedbackPromptSettingKey = 'ai_feedback_prompt';
@@ -852,7 +852,7 @@ class AiFeedbackEnabledNotifier extends StateNotifier<bool> {
 
   late final Future<void> ready;
 
-  AiFeedbackEnabledNotifier(this._repo) : super(true) {
+  AiFeedbackEnabledNotifier(this._repo) : super(false) {
     ready = _load();
   }
 
@@ -860,7 +860,7 @@ class AiFeedbackEnabledNotifier extends StateNotifier<bool> {
     try {
       final raw = await _repo.get(kAiFeedbackEnabledSettingKey);
       if (raw == null) {
-        state = true;
+        state = false;
       } else {
         state = raw == 'true';
       }

@@ -99,7 +99,7 @@ class GenerationEngine {
     String? reasoningEffortOverride,
     DateTime? now,
     PrivacyRedactionConfig privacyConfig = PrivacyRedactionConfig.defaults,
-    bool aiFeedbackEnabled = true,
+    bool aiFeedbackEnabled = false,
     String? aiFeedbackPrompt,
   }) {
     // 强制按时间正序排序

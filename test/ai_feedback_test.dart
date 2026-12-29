@@ -443,7 +443,7 @@ void main() {
   });
 
   group('UI: SessionSettingsPage & MessageBubble', () {
-    testWidgets('SessionSettingsPage defaults toggles ON (5 days) and supports editing prompt & auto-archive days', (tester) async {
+    testWidgets('SessionSettingsPage defaults AI feedback OFF and auto-archive ON (5 days), and supports editing', (tester) async {
       final repo = MockSettingsRepo();
       final patientRepo = MockPatientRepo();
       final oldAt = DateTime.now().subtract(const Duration(days: 6));
@@ -488,8 +488,14 @@ void main() {
 
       final aiSwitchFinder = find.widgetWithText(SwitchListTile, '生成后附带 AI 建议与提醒');
       final archiveSwitchFinder = find.widgetWithText(SwitchListTile, '自动归档不活跃会话');
-      expect(tester.widget<SwitchListTile>(aiSwitchFinder).value, isTrue);
+      expect(tester.widget<SwitchListTile>(aiSwitchFinder).value, isFalse);
       expect(tester.widget<SwitchListTile>(archiveSwitchFinder).value, isTrue);
+
+      // Turn AI feedback ON to edit custom prompt
+      await tester.tap(aiSwitchFinder);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(aiSwitchFinder).value, isTrue);
+      expect(repo.data[kAiFeedbackEnabledSettingKey], 'true');
 
       // Edit custom prompt
       await tester.tap(find.text('AI 留言提示词'));
